@@ -54,7 +54,7 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--page); color: var(--ink); font: 400 14.5px/1.55 var(--body); -webkit-font-smoothing: antialiased; }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 a { color: var(--accent); }
 .hidden { display: none !important; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
@@ -80,8 +80,8 @@ a { color: var(--accent); }
 .signin p { margin: 0; color: var(--ink-2); }
 .field { display: grid; gap: 6px; }
 .field label { font: 500 11px/1.3 var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
-.field input { padding: 12px 14px; border-radius: 12px; border: 1px solid var(--ring); background: var(--page); }
-.field input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--s1-fill); }
+.field :is(input, textarea) { padding: 12px 14px; border-radius: 12px; border: 1px solid var(--ring); background: var(--page); }
+.field :is(input, textarea):focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--s1-fill); }
 .btn { padding: 9px 16px; border-radius: 999px; border: 1px solid var(--ring); background: var(--surface); cursor: pointer; font-weight: 500; transition: background-color .2s, transform .12s; }
 .btn:hover { background: var(--wash); }
 .btn:active { transform: scale(.97); }
@@ -142,6 +142,10 @@ a { color: var(--accent); }
 /* Cards */
 .card { background: var(--surface); border: 1px solid var(--ring); border-radius: 20px; padding: 22px; min-width: 0; box-shadow: var(--shadow); }
 .card h3 { margin: 0 0 4px; font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
+.holdout-readout > :is(details, table, .caption) { margin-top: 12px; }
+.holdout-readout textarea { width: 100%; resize: vertical; }
+.holdout-readout summary { cursor: pointer; font-weight: 500; }
+.holdout-readout td { white-space: normal; }
 .card .sub { color: var(--muted); font-size: 12.5px; margin: 0 0 16px; max-width: 70ch; }
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 18px; }
 .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-top: 18px; }
@@ -451,6 +455,16 @@ async function rpc(name, body, opts = {}) {
   }
   return j;
 }
+// Why a call failed, for the page. A SQL file is named only when the function really isn't on the server (PostgREST:
+// "Could not find the function ..."). A slow database used to show "run ....sql" too, which sent people to re-run SQL
+// that was already there.
+const isMissingFn = (msg) => /could not find the function|does not exist/i.test(msg || "");
+const isTimeout = (msg) => /timeout|timed out|\((?:503|504|544)\)/i.test(msg || "");
+function whyFailed(msg, file) {
+  if (isMissingFn(msg)) return `Not on the server yet. Run Tools/supabase/${file} in the SQL Editor.`;
+  if (isTimeout(msg)) return "The database took too long to answer. Press Refresh to try again; it also tries every 2 minutes.";
+  return msg || "Not loaded.";
+}
 
 // ---------- sign-in screen ----------
 let codeMode = false, codeSent = false;
@@ -554,7 +568,7 @@ document.getElementById("test-box").addEventListener("change", (e) => { state.in
 // Live: fresh numbers every 2 minutes while the tab is showing, and on coming back to it.
 setInterval(() => { if (!document.hidden && state.data && !document.getElementById("app").classList.contains("hidden")) load(true); }, 120000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && state.data && Date.now() - (state.loadedAt || 0) > 60000) load(true); });
-document.getElementById("signout-btn").addEventListener("click", () => { saveSession(null); showSignin(""); });
+document.getElementById("signout-btn").addEventListener("click", () => { state.holdoutReadout = null; saveSession(null); showSignin(""); });
 document.getElementById("theme-btn").addEventListener("click", () => {
   const dark = getComputedStyle(document.documentElement).colorScheme === "dark";
   document.documentElement.dataset.theme = dark ? "light" : "dark";
@@ -577,30 +591,31 @@ async function load(quiet) {
       state.real = demoReal(state.days); state.realError = "";
     }
     else {
+      // On an automatic refresh, a side call that fails keeps its card's last numbers instead of blanking it.
+      const keep = (prev) => quiet && prev != null && !prev.error;
       state.reportsError = "";
       const [data, fb, team, reports] = await Promise.all([rpc("usage_dashboard", { p_days: state.days, p_include_test: state.includeTest }),
         rpc("feedback_list", { p_status: null }), rpc("admin_team", {}).catch(() => null),
-        rpc("admin_open_reports", {}, { optional: true }).catch((x) => { state.reportsError = x.message; return null; })]);
+        rpc("admin_open_reports", {}, { optional: true }).catch((x) => keep(state.reports) ? state.reports : (state.reportsError = x.message, null))]);
       state.data = data; state.feedback = fb || []; state.team = team; state.reports = reports;
       state.accountsError = "";
-      state.accounts = await rpc("admin_accounts", {}, { optional: true }).catch((x) => { state.accountsError = x.message; return null; });
+      state.accounts = await rpc("admin_accounts", {}, { optional: true }).catch((x) => keep(state.accounts) ? state.accounts : (state.accountsError = x.message, null));
       // Crash and hang counts (usage_diagnostics.sql): a missing function only blanks that card.
-      state.diag = await rpc("usage_diagnostics", { p_days: state.days, p_include_test: state.includeTest }, { optional: true }).catch((x) => ({ error: x.message }));
+      state.diag = await rpc("usage_diagnostics", { p_days: state.days, p_include_test: state.includeTest }, { optional: true }).catch((x) => keep(state.diag) ? state.diag : { error: x.message });
       // Numbers that stay true (Tools/supabase/usage_real_activity.sql): a missing function only blanks those cards.
       state.realError = "";
-      state.real = await rpc("usage_real_activity", { p_days: state.days }, { optional: true }).catch((x) => { state.realError = x.message; return null; });
+      state.real = await rpc("usage_real_activity", { p_days: state.days }, { optional: true }).catch((x) => keep(state.real) ? state.real : (state.realError = x.message, null));
     }
     state.loadedAt = Date.now();
     if (!quiet) state.animate = true;
-    if (quiet && document.activeElement?.classList.contains("search")) return;
+    if (quiet && document.activeElement?.matches(".search, #holdout-json")) return;
     const fresh = new Date(state.data.generated_at || Date.now());
     document.getElementById("stamp").textContent = `${state.data.from === state.data.to ? `Today so far, ${dayLabel(state.data.to, true)}` : `${dayLabel(state.data.from, true)} to ${dayLabel(state.data.to, true)}`} (UTC) · updated ${fresh.toLocaleTimeString()}${state.includeTest ? " · including test builds" : " · App Store builds only"}`;
     render();
   } catch (x) {
     if (x.message === "Not on the team yet.") return;
-    document.getElementById("load-error").textContent = /usage_dashboard/.test(x.message) && /function|exist/i.test(x.message)
-      ? "The dashboard function isn't on the server yet. Run Tools/supabase/usage_dashboard.sql in the SQL Editor."
-      : x.message;
+    document.getElementById("load-error").textContent = whyFailed(x.message, "usage_dashboard.sql")
+      + (state.data && !isMissingFn(x.message) ? " The numbers below are from the last load." : "");
   } finally { main.classList.remove("loading"); }
 }
 
@@ -857,7 +872,8 @@ function healthCard(d) {
   const stepN = (name) => steps.find((x) => x.step === name)?.n || 0;
   // Returns from accounts (usage_real_activity): opens before 1.9.4 counted background wakes, so they can't be used.
   const accRow = (n) => (state.real?.acc_ret?.rows || []).find((x) => x.n === n && x.eligible > 0);
-  const a1 = accRow(1), a7 = accRow(7), noReal = state.real ? "No accounts old enough yet" : "Run usage_real_activity.sql";
+  const a1 = accRow(1), a7 = accRow(7);
+  const noReal = state.real ? "No accounts old enough yet" : isMissingFn(state.realError) ? "Run usage_real_activity.sql" : "Didn't load";
   const ratio = (a, b) => (b > 0 ? (a / b) * 100 : null);
   const pts = (cur, prev, goodUp = true, unit = " pts") => {
     if (cur == null || prev == null) return h("div", { class: "delta" }, "");
@@ -891,7 +907,7 @@ function healthCard(d) {
 function peopleCard() {
   const r = state.real;
   if (!r) return h("div", { class: "notice" }, h("div", {}, h("b", {}, "Real people counts didn't load. "),
-    `${state.realError ? state.realError + " " : ""}If the function isn't on the server yet, run Tools/supabase/usage_real_activity.sql in the SQL Editor.`));
+    whyFailed(state.realError, "usage_real_activity.sql")));
   const w = (k) => (r.people || []).find((p) => p.window === k) || { accounts: 0, guests: 0 };
   const sum = (p) => p.accounts + p.guests;
   const tile = (label, p) => h("div", { class: "hm" }, h("div", { class: "label" }, label), h("div", { class: "value" }, fmt(sum(p))),
@@ -990,7 +1006,7 @@ function overview(c, d) {
 // Open player reports (Tools/supabase/report_alerts.sql). Counts only; the reports themselves are read in the SQL Editor.
 function reportsNotice() {
   if (state.reportsError) return h("div", { class: "notice" }, h("div", {}, h("b", {}, "The open player report count didn't load. "),
-    `${state.reportsError} If the function isn't on the server yet, run Tools/supabase/report_alerts.sql.`));
+    whyFailed(state.reportsError, "report_alerts.sql")));
   const r = state.reports; if (!r || !r.open) return null;
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
   const age = Math.floor((Date.now() - new Date(r.oldest)) / 86400000);
@@ -1006,6 +1022,7 @@ function setup(c, d) {
   c.append(h("div", { class: "card" }, h("h3", {}, "Setup, screen by screen"),
     h("p", { class: "sub" }, `In order, from opening the app to finishing the first session: how often each screen was reached ${d.days === 1 ? "today" : `in the last ${Math.min(180, d.days)} days`}, and the drop from the screen before (red). ${worst ? `Biggest drop: ${stepName(worst.step)}, ${worst.drop_off_pct}% fewer than the screen before.` : ""} Going Back doesn't count a screen twice. The name screen counts Get started taps at most, since it also flashes while a returning student signs in. A student who closes the app mid-setup starts again and is counted again.`),
     bars(steps.map((x) => ({ name: stepName(x.step), value: x.n, worst: worst && x.pos === worst.pos, note: x.drop_off_pct != null && x.drop_off_pct > 0 ? `−${x.drop_off_pct}%` : "" })))));
+  firstVisitCard(c, d);
   const w = d.welcome || {}, ss = d.save_sheet || { choices: {} }, ai = d.ai_consent || {};
   c.append(h("div", { class: "grid3" },
     h("div", { class: "card" }, h("h3", {}, "Welcome screen"), h("p", { class: "sub" }, `The first screen. Shown ${fmt(w.shown)} times.`),
@@ -1018,14 +1035,180 @@ function setup(c, d) {
     table(["Tour", "Stop", "Times"], d.tours_skipped.map((t) => [t.tour, t.step, fmt(t.n)]), [2])));
 }
 
+const FV_STEP = { "get started": "Tapped Get started", problem: "Welcome to the problem", subjects: "Subjects and level", goal: "Goal",
+  teach: "Teach Pip", lesson: "Quick lesson", answer: "Written answer", feedback: "Marked answer", recap: "Recap",
+  "setup done": "Setup finished", "next step seen": "Saved step seen the next day", "next step done": "Saved step done" };
+/** The 1.9.4 first visit, stage by stage (usage_dashboard.sql first_visit_steps), with R6's Teach Pip read. */
+function firstVisitCard(c, d) {
+  const steps = d.first_visit_steps || [];
+  if (!steps.some((x) => x.n > 0)) {
+    c.append(h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "First visit (1.9.4), stage by stage"),
+      h("div", { class: "empty" }, d.first_visit_steps ? "Starts once students run 1.9.4." : "Run Tools/supabase/usage_dashboard.sql again to add this.")));
+    return;
+  }
+  const at = (k) => steps.find((x) => x.step === k)?.n || 0;
+  const teach = at("teach"), lesson = at("lesson");
+  const left = teach > 0 ? Math.max(0, pct(teach - lesson, teach)) : null;
+  let worst = null;
+  steps.forEach((x) => { if (x.pos > 0 && x.drop_off_pct != null && (worst == null || x.drop_off_pct > worst.drop_off_pct)) worst = x; });
+  c.append(h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "First visit (1.9.4), stage by stage"),
+    h("p", { class: "sub" }, `How often each stage was reached ${d.days === 1 ? "today" : `in the last ${d.days} days`}, from Get started to the saved step done on a later day, and the drop from the stage before (red). Phones in the holdout's classic group are left out; while the server's labs_first_visit switch is off, Get started also counts students sent to the 1.9.3 setup. A stage opened again after the app was closed counts again, so these are estimates, not headcounts.`),
+    left != null ? h("p", { class: "caption" }, h("b", {}, `${left}%`),
+      ` of students who reached Teach Pip didn't reach the lesson (${fmt(teach - lesson)} of ${fmt(teach)}). `,
+      left > 25 ? h("b", {}, "Over 25%: the plan moves Teach Pip after the answer (D26).") : "The plan keeps Teach Pip first while this stays at 25% or under (D26).") : null,
+    bars(steps.map((x) => ({ name: FV_STEP[x.step] || stepName(x.step), value: x.n, worst: worst && x.pos === worst.pos,
+      note: x.drop_off_pct != null && x.drop_off_pct > 0 ? `−${x.drop_off_pct}%` : "" })))));
+}
+
+/** Two shares and the gap between them with a 95% interval (normal approximation), in points. */
+function gapCI(a, n, b, m) {
+  if (!n || !m) return null;
+  const p = a / n, q = b / m, se = Math.sqrt((p * (1 - p)) / n + (q * (1 - q)) / m);
+  const r = (x) => Math.round(x * 1000) / 10;
+  return { gap: r(p - q), lo: r(p - q - 1.96 * se), hi: r(p - q + 1.96 * se) };
+}
+/** The 1.9.4 holdout (usage_dashboard.sql holdout): new against classic on studying two or more days in week two. */
+function holdoutCard(c, d) {
+  const ho = d.holdout;
+  const card = h("div", { class: "card", style: "margin-bottom:16px" }, h("h3", {}, "1.9.4 holdout: new first visit against classic"));
+  c.append(card);
+  if (!ho || !ho.started) {
+    card.append(h("p", { class: "sub" }, "Each new install is put once in the new first visit or in 1.9.3's setup (classic), at random, by the server's experiment_split (80 means 80 new, 20 classic). Students from before 1.9.4 are never in it."),
+      h("div", { class: "empty" }, ho ? "No installs in the holdout yet. It starts once experiment_split is set in app_config and 1.9.4 is out." : "Run Tools/supabase/usage_dashboard.sql again to add this."));
+    return;
+  }
+  const arms = ho.arms || [], nw = arms.find((x) => x.arm === "new") || {}, cl = arms.find((x) => x.arm === "classic") || {};
+  const share = (v, base) => (base ? `${pct(v, base)}%` : "not yet");
+  const of = (v, base) => (base ? `${fmt(v)} of ${fmt(base)}` : "–");
+  card.append(h("p", { class: "sub" }, `Since ${dayLabel(ho.started)}, every new install, by the group it was given at random. The main measure is studying on two or more days in the second week after installing (days 7 to 13), of installs old enough to have had all of it. Each count is anonymous; the group is the only thing added.`),
+    table(["Group", "Installs", "Finished setup", "Studied on day 1", "Studied 2+ days in week two", "Week two, of"],
+      [nw, cl].map((x) => [x.arm === "classic" ? "Classic (1.9.3 setup)" : "New first visit", fmt(x.assigned), share(x.setup_done, x.assigned),
+        share(x.studied_d1, x.base_d1), share(x.wk2, x.base_wk2), of(x.wk2, x.base_wk2)]), [1, 2, 3, 4, 5], { id: "holdout" }));
+  const g = gapCI(nw.wk2 || 0, nw.base_wk2 || 0, cl.wk2 || 0, cl.base_wk2 || 0);
+  const need = 600, have = cl.base_wk2 || 0;
+  card.append(h("p", { class: "caption", style: "margin-top:12px" },
+    g ? [h("b", {}, `${g.gap > 0 ? "+" : ""}${g.gap} points`), ` for the new first visit (95% interval ${g.lo} to ${g.hi}). `,
+         g.lo > 0 ? "The new first visit is ahead." : g.hi < 0 ? "Classic is ahead." : "Not a clear difference yet."]
+      : "No installs old enough for week two yet (15 days after the first one). ",
+    ` Classic installs old enough: ${fmt(have)} of about ${fmt(need)} needed to see a 3 point difference.`));
+}
+
+const READOUT_COMPARISONS = { d1: "Day 1 return", d7: "Day 7 return", d14: "Day 14 return", week2: "Studied 2+ days in week two" };
+
+function parseHoldoutReadout(source) {
+  let result = JSON.parse(source);
+  if (Array.isArray(result)) result = result[0];
+  result = result?.readout ?? result;
+  if (typeof result === "string") result = JSON.parse(result);
+  if (result?.schema !== "syllabo-194-holdout" || !result.arms?.new || !result.arms.classic
+      || !Array.isArray(result.stages) || !result.stages.every((row) => typeof row?.stage === "string")
+      || !Object.keys(READOUT_COMPARISONS).every((key) => result.comparisons?.[key])) {
+    throw new Error("Invalid readout");
+  }
+  return result;
+}
+
+function holdoutReadoutCard(c, d) {
+  const data = state.holdoutReadout ?? d.holdout_readout;
+  const card = h("section", { class: "card holdout-readout", style: "margin-bottom:16px", "aria-labelledby": "holdout-readout-title" },
+    h("h3", { id: "holdout-readout-title" }, "1.9.4 readout"),
+    h("p", { class: "sub" }, "1.9.4 release builds, grouped by the original draw. This snapshot has its own dates."));
+  c.append(card);
+
+  const input = h("textarea", { id: "holdout-json", rows: 3, required: true, spellcheck: "false" });
+  const error = h("p", { class: "caption", role: "status" });
+  card.append(h("details", { open: data == null },
+    h("summary", {}, "Load a readout snapshot"),
+    h("form", { onsubmit: (event) => {
+      event.preventDefault();
+      try {
+        state.holdoutReadout = parseHoldoutReadout(input.value);
+      } catch {
+        error.textContent = "Paste the JSON from the readout cell, then try again.";
+        return;
+      }
+      render();
+      document.getElementById("holdout-snapshot-date").focus();
+    } },
+    h("p", { class: "caption", style: "margin-top:12px" }, "Run Tools/metrics/holdout-readout.sql in the SQL Editor, then copy the readout cell."),
+    h("div", { class: "field" }, h("label", { for: "holdout-json" }, "Readout JSON"), input),
+    h("button", { class: "btn small", type: "submit", style: "margin-top:12px" }, "Show readout"), error)));
+  if (!data) return;
+  const date = h("p", { class: "caption", id: "holdout-snapshot-date", tabindex: "-1" },
+    `Snapshot through ${data.as_of} 00:00 UTC (exclusive).`,
+    data.release_from ? ` Release cutoff ${data.release_from} UTC.` : "",
+    data.first_assignment ? ` First recorded assignment ${data.first_assignment} UTC.` : " Too small to call. No assignments in this snapshot.");
+  card.append(date);
+  if (!data.first_assignment) return;
+
+  const arms = [data.arms.new, data.arms.classic], groups = ["New", "Classic"];
+  const countRow = (label, key) => [label, ...arms.map((arm) => fmt(arm[key]))];
+  const eventsRow = (label, key) => [label, ...arms.map((arm) => {
+    const rate = pct(arm[key], arm.install_day_n);
+    return rate == null ? fmt(arm[key]) : `${fmt(arm[key])} (${rate} per 100)`;
+  })];
+  const share = (hits, n) => {
+    if (hits > n) return `${fmt(hits)} events exceed ${fmt(n)} eligible`;
+    return n ? `${pct(hits, n)}% (${fmt(hits)} of ${fmt(n)})` : "0 eligible";
+  };
+  const comparisonRows = Object.entries(READOUT_COMPARISONS).map(([key, label]) => {
+    const r = data.comparisons[key];
+    return [label, share(r.new_hits, r.new_n), share(r.classic_hits, r.classic_n)];
+  });
+  card.append(table(["Outcome", ...groups], [
+    ...comparisonRows,
+    countRow("Week-one eligible installs", "week1_n"),
+    countRow("Week-one study days", "week1"),
+    ["Mean study days per eligible install", ...arms.map((arm) => fmt1(arm.week1_mean_days))],
+    countRow("Saved step seen on return in week one", "next_step_seen"),
+    countRow("Saved step completed in week one", "next_step_done"),
+    ["Streak day 3 reached", "Unavailable", "Unavailable"],
+    ["Streak day 7 reached", "Unavailable", "Unavailable"],
+  ], [1, 2], { id: "holdout-readout-outcomes" }));
+
+  const pp = (n) => n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: "exceptZero" });
+  for (const key of ["d1", "d7", "week2"]) {
+    const r = data.comparisons[key];
+    const interval = r.low_pp == null ? "95% interval unavailable." :
+      `New minus classic ${pp(r.gap_pp)} points (95% interval ${pp(r.low_pp)} to ${pp(r.high_pp)}).`;
+    const statement = r.below_decision_floor ? ` Too small to call. Need at least ${fmt(data.min_arm)} eligible installs in each arm.`
+      : r.new_hits > r.new_n || r.classic_hits > r.classic_n ? " Check event coverage before calling this."
+      : r.low_pp == null ? " Too small to call. Each arm needs at least 10 with the outcome and 10 without it."
+      : r.low_pp > 0 ? " The interval favors new." : r.high_pp < 0 ? " The interval favors classic." : " The interval includes zero.";
+    const test = Number.isFinite(r.z)
+      ? ` Two-sided z = ${r.z.toFixed(2)}. ${r.reject_equal_at_5pct ? "Rates differ at the 5% level." : "No clear difference at the 5% level."}`
+      : key !== "week2" && r.low_pp != null ? " The sample is too sparse for the pooled z test." : "";
+    card.append(h("p", { class: "caption" }, h("b", {}, READOUT_COMPARISONS[key]), ` · ${interval}${test}${statement}`));
+  }
+  card.append(h("p", { class: "caption" }, "Return means a foreground open on the specified phone calendar day. Study days and streaks use qualifying study. The app sends study days, and sends no streak length."));
+
+  card.append(table(["First visit", ...groups], [
+    countRow("First opens (assignment proxy)", "assigned"),
+    countRow("Tagged first opens (coverage)", "tagged_first_opens"),
+    countRow("Eligible for install-day rows", "install_day_n"),
+    eventsRow("Setup finished", "setup_done"),
+    eventsRow("First session finished", "first_session_finished"),
+    eventsRow("Account made", "account_created"),
+  ], [1, 2], { id: "holdout-readout-first-visit" }));
+  card.append(h("p", { class: "caption" }, "Install-day counts are events per 100 eligible assignments. First session means a marked first answer in the new flow or a finished taster in the classic flow."));
+  card.append(h("details", { open: state.holdoutStepsOpen, ontoggle: (event) => {
+    state.holdoutStepsOpen = event.currentTarget.open;
+  } },
+    h("summary", {}, "First-visit steps reached on install day"),
+    h("p", { class: "caption", style: "margin-top:12px" }, "Each screen appearance counts. Both paths are shown so you can see if an arm reached the other flow."),
+    table(["Step", ...groups], data.stages.map((row) => [row.stage, fmt(row.new), fmt(row.classic)]), [1, 2], { id: "holdout-readout-steps" })));
+}
+
 function retention(c, d) {
+  holdoutCard(c, d);
+  holdoutReadoutCard(c, d);
   const shade = (p) => { if (p == null) return ""; const steps = ["--seq-0", "--seq-1", "--seq-2", "--seq-3", "--seq-4", "--seq-5"]; const k = Math.min(5, Math.floor(p / 12)); return `background:var(${steps[k]});color:${k >= 3 ? "#fff" : "var(--ink)"}`; };
   const pending = () => h("span", { class: "cell pending", title: "Not enough days yet" }, "not yet");
   const cellOf = (v, base) => { if (!base) return pending(); const p = pct(v, base); return h("span", { class: "cell", style: shade(p), title: `${fmt(v)} of ${fmt(base)}` }, `${p}%`); };
   const r = state.real;
   if (!r) {
     c.append(h("div", { class: "notice" }, h("div", {}, h("b", {}, "Account returns didn't load. "),
-      `${state.realError ? state.realError + " " : ""}If the function isn't on the server yet, run Tools/supabase/usage_real_activity.sql in the SQL Editor.`)));
+      whyFailed(state.realError, "usage_real_activity.sql"))));
   } else {
     const rows = r.acc_ret?.rows || [], fixed = r.acc_ret?.fixed || [];
     const fx = (n) => fixed.find((x) => x.n === n);
@@ -1093,10 +1276,7 @@ function problems(c, d) {
 /** Crashes and hangs iOS reported (MetricKit, the `app_diagnostic` event): totals, per 100 active days, by version. */
 function crashCard(g) {
   const card = (...kids) => h("div", { class: "card" }, h("h3", {}, "Crashes and hangs"), ...kids);
-  if (!g || g.error) {
-    const missing = g && /usage_diagnostics/.test(g.error) && /function|exist/i.test(g.error);
-    return card(h("p", { class: "sub" }, missing ? "Not on the server yet. Run Tools/supabase/usage_diagnostics.sql in the SQL Editor." : (g?.error || "Not loaded.")));
-  }
+  if (!g || g.error) return card(h("p", { class: "sub" }, whyFailed(g?.error, "usage_diagnostics.sql")));
   const t = g.totals || {}, p = g.previous || {};
   const per = (n, a) => (a > 0 ? Math.round((n / a) * 1000) / 10 : null);
   const tile = (label, n, prev, active) => {
@@ -1172,7 +1352,7 @@ function accounts(c) {
   if (!a) {
     c.append(h("div", { class: "notice" }, h("div", {}, h("b", {}, "Accounts didn't load. "),
       state.accountsError === "Not allowed" ? "This account can't see accounts yet: the owner needs to run the latest Tools/supabase/usage_accounts.sql."
-        : /admin_accounts/.test(state.accountsError || "") || !state.accountsError ? "Run Tools/supabase/usage_accounts.sql in the SQL Editor." : state.accountsError)));
+        : !state.accountsError ? "Run Tools/supabase/usage_accounts.sql in the SQL Editor." : whyFailed(state.accountsError, "usage_accounts.sql"))));
     return;
   }
   const m = (label, value, basis) => h("div", { class: "hm" }, h("div", { class: "label" }, label), h("div", { class: "value" }, fmt(value || 0)), h("div", { class: "basis" }, basis));
@@ -1334,9 +1514,18 @@ function demoData(days) {
   const inst = totals.installs, names = ["installed", "name", "showcase 1", "showcase 2", "showcase 3", "showcase 4", "subjects", "topics", "minutes", "plan", "setup done", "taster started", "taster finished"];
   const keepR = [1, 0.88, 0.84, 0.8, 0.78, 0.76, 0.7, 0.6, 0.57, 0.55, 0.53, 0.5, 0.36];
   const setup_steps = names.map((step, pos) => ({ pos, step, n: Math.round(inst * keepR[pos]), drop_off_pct: pos ? Math.round((1 - keepR[pos] / keepR[pos - 1]) * 1000) / 10 : null }));
+  const fvNames = ["get started", "problem", "subjects", "goal", "teach", "lesson", "answer", "feedback", "recap", "setup done", "next step seen", "next step done"];
+  const fvKeep = [1, 0.97, 0.9, 0.86, 0.8, 0.66, 0.62, 0.58, 0.56, 0.55, 0.3, 0.2];
+  const fvBase = Math.round(inst * 0.7);
+  const first_visit_steps = fvNames.map((step, pos) => ({ pos, step, n: Math.round(fvBase * fvKeep[pos]), drop_off_pct: pos ? Math.round((1 - fvKeep[pos] / fvKeep[pos - 1]) * 1000) / 10 : null }));
+  const armRow = (arm, n, w2) => ({ arm, assigned: n, setup_done: Math.round(n * 0.62), base_d1: Math.round(n * 0.95), studied_d1: Math.round(n * 0.95 * 0.28),
+    base_wk2: Math.round(n * 0.7), wk2: Math.round(n * 0.7 * w2) });
+  const holdout = { started: iso(new Date(to - 40 * 86400000)), arms: [armRow("new", 2400, 0.17), armRow("classic", 600, 0.13)] };
+  const holdout_readout = demoHoldoutReadout(iso(to), holdout, fvNames, fvKeep, names, keepR);
   const retention = []; for (let w = 9; w >= 0; w--) { const wkd = new Date(to - w * 7 * 86400000); const dow = (wkd.getUTCDay() + 6) % 7; const mon = new Date(wkd - dow * 86400000); const n = 80 + Math.round(r() * 60); retention.push({ week: iso(mon), installs: n, d1: Math.round(n * (0.38 + r() * 0.1)), d7: Math.round(n * (0.18 + r() * 0.08)), d30: Math.round(n * (0.08 + r() * 0.05)) }); }
   return {
     days, from: daily[0].day, to: daily[daily.length - 1].day, generated_at: new Date().toISOString(), totals, previous, daily, setup_steps, retention,
+    first_visit_steps, holdout, holdout_readout,
     session_kinds: [{ kind: "quick", started: 820, finished: 560, ended_early: 260 }, { kind: "practice", started: 410, finished: 300, ended_early: 110 }, { kind: "taster", started: Math.round(inst * 0.5), finished: Math.round(inst * 0.36), ended_early: Math.round(inst * 0.14) }, { kind: "learn", started: 160, finished: 120, ended_early: 40 }, { kind: "duel", started: 90, finished: 84, ended_early: 6 }],
     end_reasons: [{ reason: "none", n: 310 }, { reason: "too_long", n: 92 }, { reason: "too_hard", n: 71 }, { reason: "looking", n: 44 }, { reason: "wrong_topic", n: 38 }, { reason: "broke", n: 9 }],
     problems: [{ name: "ai_mark_failed", code: "offline", place: "", n: 41 }, { name: "ai_mark_failed", code: "429", place: "", n: 12 }, { name: "signin_failed", code: "wrongCredentials", place: "welcome", n: 9 }, { name: "error", code: "offline", place: "save_sheet", n: 4 }],
@@ -1350,6 +1539,41 @@ function demoData(days) {
     feedback: { new: 3, seen: 4, done: 2, faces: { good: 31, okay: 12, bad: 5 } },
   };
 }
+function demoHoldoutReadout(as_of, holdout, fvNames, fvKeep, classicNames, classicKeep) {
+  const [nw, cl] = holdout.arms;
+  const metrics = {
+    d1: [2120, 530, 595, 117],
+    d7: [1560, 390, 218, 44],
+    d14: [1120, 280, 106, 21],
+    week2: [nw.base_wk2, cl.base_wk2, nw.wk2, cl.wk2],
+  };
+  const comparisons = Object.fromEntries(Object.entries(metrics).map(([key, [new_n, classic_n, new_hits, classic_hits]]) => {
+    const g = gapCI(new_hits, new_n, classic_hits, classic_n);
+    const pooled = (new_hits + classic_hits) / (new_n + classic_n);
+    const z = key === "d1" || key === "d7" ? (new_hits / new_n - classic_hits / classic_n)
+      / Math.sqrt(pooled * (1 - pooled) * (1 / new_n + 1 / classic_n)) : null;
+    return [key, { new_n, classic_n, new_hits, classic_hits, z, reject_equal_at_5pct: z == null ? null : Math.abs(z) >= 1.96,
+      gap_pp: g.gap, low_pp: key === "d14" ? null : g.lo, high_pp: key === "d14" ? null : g.hi, below_decision_floor: classic_n < 600 }];
+  }));
+  const arm = (assigned, scale, isNew) => ({
+    assigned, tagged_first_opens: 0, install_day_n: 560 * scale, week1_n: 410 * scale,
+    setup_done: (isNew ? 360 : 300) * scale, first_session_finished: (isNew ? 340 : 205) * scale, account_created: (isNew ? 160 : 105) * scale,
+    week1: (isNew ? 600 : 420) * scale, week1_mean_days: (isNew ? 600 : 420) / 410,
+    next_step_seen: isNew ? 165 * scale : 0, next_step_done: isNew ? 81 * scale : 0, streak_day3: null, streak_day7: null,
+  });
+  const stages = [
+    { stage: "Welcome shown", new: 2200, classic: 550 },
+    { stage: "Get started", new: 1950, classic: 480 },
+    ...fvNames.slice(1, 9).map((name, i) => ({ stage: `New: ${FV_STEP[name] || name}`, new: Math.round(1950 * fvKeep[i + 1]), classic: 0 })),
+    { stage: "Classic: curriculum", new: 0, classic: 400 },
+    ...classicNames.slice(1, 10).map((name, i) => ({ stage: `Classic: ${name === "minutes" ? "study time" : name}`, new: 0, classic: Math.round(480 * classicKeep[i + 1]) })),
+    { stage: "Classic: taster started", new: 0, classic: 240 },
+  ];
+  return { schema: "syllabo-194-holdout", as_of, first_assignment: holdout.started, min_arm: 600, arms: {
+    new: arm(nw.assigned, 4, true), classic: arm(cl.assigned, 1, false),
+  }, stages, comparisons };
+}
+
 function demoReal(days) {
   const r = rng(days * 11 + 5), to = new Date(); to.setUTCHours(0, 0, 0, 0);
   const daily = [];
