@@ -376,7 +376,7 @@ tbody tr.hl, tbody tr.hl:hover { background: var(--s1-fill); box-shadow: inset 3
     <span id="who"></span>
     <span id="live-note">Updates every 2 minutes while open</span>
     <span>Number keys switch pages</span>
-    <span>Counts are events, not people. No student can be identified from them.</span>
+    <span>Counts are events (each time something happened), not people, except where a card says people. No student can be identified from them.</span>
   </footer>
 </div>
 
@@ -610,7 +610,7 @@ async function load(quiet) {
     if (!quiet) state.animate = true;
     if (quiet && document.activeElement?.matches(".search, #holdout-json")) return;
     const fresh = new Date(state.data.generated_at || Date.now());
-    document.getElementById("stamp").textContent = `${state.data.from === state.data.to ? `Today so far, ${dayLabel(state.data.to, true)}` : `${dayLabel(state.data.from, true)} to ${dayLabel(state.data.to, true)}`} (UTC) · updated ${fresh.toLocaleTimeString()}${state.includeTest ? " · including test builds" : " · App Store builds only"}`;
+    document.getElementById("stamp").textContent = `${state.data.from === state.data.to ? `Today so far, ${dayLabel(state.data.to, true)}` : `${dayLabel(state.data.from, true)} to ${dayLabel(state.data.to, true)}`} (UTC) · updated ${fresh.toLocaleTimeString()}${state.includeTest ? " · including test builds" : " · App Store and TestFlight builds"}${state.data.days > 180 ? " · events are kept 180 days" : ""}`;
     render();
   } catch (x) {
     if (x.message === "Not on the team yet.") return;
@@ -622,9 +622,9 @@ async function load(quiet) {
 const TITLES = { overview: "Overview", setup: "Setup funnel", retention: "Coming back", sessions: "Sessions", problems: "Problems", feedback: "Feedback", accounts: "Accounts", team: "Team" };
 // One line under each title: the question the page answers.
 const LEDES = {
-  overview: "How Syllabo is doing at a glance. Real people first, then Weekly health: five numbers that cover a new student's journey.",
-  setup: "Where new students drop out before their first session. Fix the screen with the biggest drop first.",
-  retention: "Whether students come back. Accounts are followed from sign-up; every student is followed from 1.9.4, when opens became reliable.",
+  overview: "How Syllabo is doing at a glance. People who studied first, then five health numbers that cover a new student's journey.",
+  setup: "Where new students leave setup. Counts are of screens shown, so they estimate students rather than count them.",
+  retention: "Whether students come back on exactly day N: accounts that study again after signing up, and every 1.9.4 install that opens again.",
   sessions: "How study sessions go: how many are finished, why some end early, and how first-week answers are marked.",
   problems: "Things that failed in the app, by type. A new code, or a jump after a release, comes first.",
   feedback: "Notes students chose to send. Read the new ones, reply where there is a contact, then mark them done.",
@@ -637,7 +637,7 @@ function render() {
   document.getElementById("page-lede").textContent = LEDES[state.page];
   const order = visiblePages(), kicker = document.getElementById("page-kicker");
   kicker.replaceChildren(h("i"), h("b", {}, String(order.indexOf(state.page) + 1).padStart(2, "0")), ` ${TITLES[state.page]}`);
-  const newCount = state.feedback.filter((f) => f.status === "new").length;
+  const newCount = d.feedback?.new ?? state.feedback.filter((f) => f.status === "new").length;
   const badge = document.getElementById("fb-count");
   badge.textContent = newCount; badge.classList.toggle("hidden", newCount === 0);
   const noRange = state.page === "feedback" || state.page === "team" || state.page === "accounts";
@@ -844,13 +844,13 @@ const CODE = { offline: "No connection on the phone", "401": "Signed out of thei
 const codeText = (c) => CODE[c] || (c ? c.replace(/[_-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/^./, (x) => x.toUpperCase()) : "–");
 const PLACE = { welcome: "Sign-in screen", save_sheet: "Save-progress sheet", reconnect: "Reconnect sheet", taster: "First session", feedback: "Feedback" };
 const KPI_HELP = {
-  installs: "the first time Syllabo opens on a new device",
+  installs: "first opens: the first time Syllabo opens after it's installed (installing again counts again), not App Store downloads",
   active: "devices that opened Syllabo that day, from 1.9.4 (earlier builds counted background wakes)",
-  sessions_started: "study sessions students started (each one a tap, so background wakes can't add to it)",
-  setup_done: "students who reached the end of setup",
+  sessions_started: "study sessions started, each one a tap (one student can start several)",
+  setup_done: "times setup was finished, in 1.9.3's setup or 1.9.4's first visit",
   sessions_finished: "study sessions finished to the end",
-  accounts: "new online accounts, from guests saving progress or new sign-ups",
-  problems: "failures the app counted (codes on the Problems page)",
+  accounts: "accounts made, as the app reported them: a guest saving progress or a new sign-up",
+  problems: "failures the app counted, in a session or not (codes on the Problems page)",
 };
 const FB_KIND = { bug: "Something broke", confusing: "Confusing", wrong_question: "Wrong question", idea: "Idea", other: "Other", report: "Question report", mood: "How was that?" };
 const RR = { answer_key: "Answer key is wrong", unclear: "Unclear wording", not_exam: "Not like the real exam", typo: "Typo", too_hard_sl: "Too hard for SL", other: "Other" };
@@ -866,14 +866,18 @@ const KPIS = [
   { key: "accounts", label: "Accounts created", series: "accounts" },
   { key: "problems", label: "Problems", series: "problems", badWhenUp: true },
 ];
-/** The five numbers from the team guide, worked out from what the page already has. */
+/** Five health numbers, worked out from what the page already has (3 Dec numbers audit: docs/audits/2026-12-03-studio-numbers.md). */
 function healthCard(d) {
   const steps = d.setup_steps || [], t = d.totals, p = d.previous;
   const stepN = (name) => steps.find((x) => x.step === name)?.n || 0;
-  // Returns from accounts (usage_real_activity): opens before 1.9.4 counted background wakes, so they can't be used.
-  const accRow = (n) => (state.real?.acc_ret?.rows || []).find((x) => x.n === n && x.eligible > 0);
+  // Account returns on exactly day N (usage_real_activity): opens before 1.9.4 counted background wakes, so app events can't be used.
+  const fresh = state.real?.counts === "studied_or_ai";
+  const accRow = (n) => (fresh ? state.real.acc_ret?.rows || [] : []).find((x) => x.n === n && x.eligible > 0);
+  const since = fresh ? dayLabel(state.real.ret_from) : "";
   const a1 = accRow(1), a7 = accRow(7);
-  const noReal = state.real ? "No accounts old enough yet" : isMissingFn(state.realError) ? "Run usage_real_activity.sql" : "Didn't load";
+  const noReal = state.real ? (fresh ? "No accounts old enough yet" : "Run usage_real_activity.sql again") : isMissingFn(state.realError) ? "Run usage_real_activity.sql" : "Didn't load";
+  // Events are kept 180 days, so a range over 90 days has no full period before it to compare with.
+  const noPrev = d.days * 2 > 180, blank = () => h("div", { class: "delta" }, noPrev ? "earlier events not kept" : "");
   const ratio = (a, b) => (b > 0 ? (a / b) * 100 : null);
   const pts = (cur, prev, goodUp = true, unit = " pts") => {
     if (cur == null || prev == null) return h("div", { class: "delta" }, "");
@@ -881,56 +885,62 @@ function healthCard(d) {
     const good = goodUp ? diff > 0 : diff < 0;
     return h("div", { class: "delta " + (diff === 0 ? "" : good ? "up" : "down") }, diff === 0 ? "no change" : `${diff > 0 ? "↑" : "↓"} ${Math.abs(diff)}${unit} vs previous`);
   };
-  const metric = (label, value, basis, delta) => h("div", { class: "hm" },
-    h("div", { class: "label" }, label), h("div", { class: "value" }, value == null ? "–" : `${fmt1(value)}${label.startsWith("Problems") ? "" : "%"}`),
+  const metric = (label, value, basis, delta, unit = "%") => h("div", { class: "hm" },
+    h("div", { class: "label" }, label), h("div", { class: "value" }, value == null ? "–" : `${fmt1(value)}${unit}`),
     h("div", { class: "basis" }, basis), delta);
   const setupNow = ratio(t.setup_done, t.installs), setupPrev = ratio(p.setup_done, p.installs);
   const probNow = ratio(t.problems, t.sessions_started), probPrev = ratio(p.problems, p.sessions_started);
   return h("div", { class: "card" },
-    h("h3", {}, "Weekly health"),
+    h("h3", {}, "Health"),
+    h("p", { class: "sub" }, `The first, second and last use this period's events. The account returns use every account made in the last 12 weeks${since ? ` (since ${since})` : ""} that is old enough, whatever the range.`),
     h("div", { class: "health" },
-      metric("Setup completion", setupNow, t.installs ? `${fmt(t.setup_done)} of ${fmt(t.installs)} new installs` : "No installs yet",
-        pts(setupNow, setupPrev)),
-      metric("First session finished", ratio(stepN("taster finished"), stepN("taster started")),
-        stepN("taster started") ? `${fmt(stepN("taster finished"))} of ${fmt(stepN("taster started"))} first sessions` : "No first sessions yet",
+      metric("Setups finished per 100 first opens", setupNow, t.installs ? `${fmt(t.setup_done)} setups finished, ${fmt(t.installs)} first opens (separate counts, so it can pass 100)` : "No first opens yet",
+        noPrev ? blank() : pts(setupNow, setupPrev, true, ""), ""),
+      metric("First session finished, before 1.9.4", ratio(stepN("taster finished"), stepN("taster started")),
+        stepN("taster started") ? `${fmt(stepN("taster finished"))} of ${fmt(stepN("taster started"))} first sessions started on builds before 1.9.4 (1.9.4's first visit has none)` : "No first sessions on builds before 1.9.4",
+        blank()),
+      metric("Accounts back on day 1", a1 ? ratio(a1.back, a1.eligible) : null, a1 ? `${fmt(a1.back)} of ${fmt(a1.eligible)} accounts made since ${since} studied or used AI exactly 1 day after signing up (UTC days)` : noReal,
         h("div", { class: "delta" }, "")),
-      metric("Accounts back after day 1", a1 ? ratio(a1.back, a1.eligible) : null, a1 ? `${fmt(a1.back)} of ${fmt(a1.eligible)} accounts active a day or more after sign-up` : noReal,
+      metric("Accounts back on day 7", a7 ? ratio(a7.back, a7.eligible) : null, a7 ? `${fmt(a7.back)} of ${fmt(a7.eligible)} accounts made since ${since} studied or used AI exactly 7 days after signing up (UTC days)` : noReal,
         h("div", { class: "delta" }, "")),
-      metric("Accounts back after day 7", a7 ? ratio(a7.back, a7.eligible) : null, a7 ? `${fmt(a7.back)} of ${fmt(a7.eligible)} accounts active a week or more after sign-up` : noReal,
-        h("div", { class: "delta" }, "")),
-      metric("Problems per 100 sessions", probNow, t.sessions_started ? `${fmt(t.problems)} problems in ${fmt(t.sessions_started)} sessions started` : "No sessions yet",
-        pts(probNow, probPrev, false, ""))));
+      metric("Problems per 100 sessions started", probNow, t.sessions_started ? `${fmt(t.problems)} problems (in a session or not), ${fmt(t.sessions_started)} sessions started` : "No sessions yet",
+        noPrev ? blank() : pts(probNow, probPrev, false, ""), "")));
 }
 
-/** People we can count for certain: accounts and guests (usage_real_activity). Opens before 1.9.4 counted background
- *  wakes, so daily active devices for every student only come back with 1.9.4. */
+/** People who studied or used AI (usage_real_activity, from account_study_days): accounts and guests by whole UTC days,
+ *  the team left out. Opening the app alone doesn't count: 1.9.3 uploaded on background wakes (3 Dec numbers audit). */
 function peopleCard() {
   const r = state.real;
   if (!r) return h("div", { class: "notice" }, h("div", {}, h("b", {}, "Real people counts didn't load. "),
     whyFailed(state.realError, "usage_real_activity.sql")));
-  const w = (k) => (r.people || []).find((p) => p.window === k) || { accounts: 0, guests: 0 };
-  const sum = (p) => p.accounts + p.guests;
-  const tile = (label, p) => h("div", { class: "hm" }, h("div", { class: "label" }, label), h("div", { class: "value" }, fmt(sum(p))),
-    h("div", { class: "basis" }, `${fmt(p.accounts)} accounts + ${fmt(p.guests)} guests`));
-  const d1 = w("24h"), d7 = w("7d"), d28 = w("28d");
+  const pp = r.people || {};
+  if (r.counts !== "studied_or_ai" || !pp.yesterday) return h("div", { class: "notice" }, h("div", {}, h("b", {}, "Real people counts need the new SQL. "),
+    "Run Tools/supabase/usage_study_days.sql, then usage_real_activity.sql, in the SQL Editor."));
+  const sum = (p) => (p?.accounts || 0) + (p?.guests || 0);
+  const tile = (label, p, when) => h("div", { class: "hm" }, h("div", { class: "label" }, label), h("div", { class: "value" }, fmt(sum(p))),
+    h("div", { class: "basis" }, `${fmt(p.accounts)} accounts + ${fmt(p.guests)} guests, ${when}`));
+  const y = r.yesterday, day = 86400000;
+  const back = (n) => new Date(Date.parse(y + "T00:00:00Z") - n * day).toISOString().slice(0, 10);
   return h("div", { class: "card" }, h("h3", {}, "Real people"),
-    h("p", { class: "sub" }, "Accounts that signed in, backed up after studying or used AI, and guests who used AI. Students with no account who never used AI aren't on the server, so these are floors. Daily active devices for every student return with 1.9.4, when background wakes stop counting as opens."),
-    h("div", { class: "health four" }, tile("Active, last 24 hours", d1), tile("Active, last 7 days", d7), tile("Active, last 28 days", d28),
+    h("p", { class: "sub" }, `Accounts and guests who started a study session (from their backup) or used AI on a UTC day. Opening the app alone doesn't count: 1.9.3 uploaded backups when iOS woke it in the background, so that can't tell a visit from a wake. Guests have no backup, so a guest counts only on a day they used AI. Whole days only, so the last day is yesterday. The team's own ${fmt(r.team_left_out)} accounts are left out. Students with no account who never used AI have nothing on the server, so these are floors.`),
+    h("div", { class: "health four" }, tile("Studied or used AI yesterday", pp.yesterday, `${dayLabel(y, true)}`),
+      tile("Studied or used AI, last 7 days", pp.d7, `${dayLabel(back(6))} to ${dayLabel(y)}`),
+      tile("Studied or used AI, last 28 days", pp.d28, `${dayLabel(back(27))} to ${dayLabel(y)}`),
       h("div", { class: "hm" }, h("div", { class: "label" }, "Daily ÷ monthly"),
-        h("div", { class: "value" }, sum(d28) ? `${fmt1((100 * sum(d1)) / sum(d28))}%` : "–"),
-        h("div", { class: "basis" }, "Last 24 hours ÷ last 28 days"))));
+        h("div", { class: "value" }, sum(pp.d28) ? `${fmt1((100 * sum(pp.yesterday)) / sum(pp.d28))}%` : "–"),
+        h("div", { class: "basis" }, "Yesterday ÷ the 28 days to yesterday"))));
 }
 
 /** One row a day, newest first. Click a column to sort, such as New installs for the biggest days. */
 function byDayCard(d) {
-  // Exact people per day (usage_real_activity): accounts and guests active from the day usage_active_days.sql ran, and
-  // people who used AI on every day. Daily active devices for every student come back with 1.9.4.
+  // People per day (usage_real_activity): accounts and guests who studied or used AI, and people who used AI; the
+  // team left out. Blank until the new SQL is run.
+  const fresh = state.real?.counts === "studied_or_ai";
   const real = Object.fromEntries((state.real?.daily || []).map((x) => [x.day, x]));
-  const from = state.real?.tracked_from || null;
-  const people = (day) => { const x = real[day]; if (!x || x.active_accounts == null || (from && day < from)) return null; return x.active_accounts + x.active_guests; };
+  const people = (day) => { const x = real[day]; if (!fresh || !x || x.active_accounts == null) return null; return x.active_accounts + x.active_guests; };
   const ai = (day) => { const x = real[day]; return x ? x.ai_accounts + x.ai_guests : null; };
   const peopleCell = (day) => { const n = people(day), x = real[day];
-    return n == null ? h("span", { class: "note", title: from ? `Counted from ${dayLabel(from)}` : "Run usage_active_days.sql to start counting" }, "–")
+    return n == null ? h("span", { class: "note", title: "Run usage_study_days.sql and usage_real_activity.sql" }, "–")
       : h("span", { title: `${fmt(x.active_accounts)} accounts + ${fmt(x.active_guests)} guests` }, fmt(n)); };
   const cols = ["installs", "sessions_started", "setup_done", "sessions_finished", "accounts", "problems"];
   const rows = d.daily.map((r) => [r.day === d.to ? `${dayLabel(r.day, true)} (so far)` : dayLabel(r.day, true), peopleCell(r.day), fmt(ai(r.day)), ...cols.map((k) => fmt(r[k]))]);
@@ -946,8 +956,8 @@ function byDayCard(d) {
   const card = h("div", { class: "card" },
     h("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap" }, h("h3", {}, "By day"),
       h("label", { class: "note", style: "display:flex;align-items:center;gap:8px" }, "Look up a day", pick)),
-    h("p", { class: "sub" }, `People active: accounts that started a study session (from their backup) or used AI that day, and guests who used AI (exact people)${from ? `, from ${dayLabel(from)}` : ", once usage_active_days.sql is run"}. Used AI: people who used AI that day. Students with no account who never used AI only show up from 1.9.4. New installs are first opens on a new device, not App Store downloads. Days run midnight to midnight UTC.`),
-    h("div", { style: "max-height:380px;overflow:auto" }, table(["Day", "People active", "Used AI", "New installs", "Sessions started", "Finished setup", "Sessions finished", "Accounts created", "Problems"], rows, [1, 2, 3, 4, 5, 6, 7, 8],
+    h("p", { class: "sub" }, `Studied: accounts that started a study session (from their backup) or used AI that day, and guests who used AI (guests have no backup). Used AI: those who used AI that day. Both are people, with the team left out. The other columns count events from App Store and TestFlight builds: New installs are first opens (installing again counts again), not App Store downloads. Days run midnight to midnight UTC.`),
+    h("div", { style: "max-height:380px;overflow:auto" }, table(["Day", "Studied", "Used AI", "New installs", "Sessions started", "Finished setup", "Sessions finished", "Accounts created", "Problems"], rows, [1, 2, 3, 4, 5, 6, 7, 8],
       { id: "by-day", keys: d.daily.map((r) => [r.day, people(r.day), ai(r.day), ...cols.map((k) => r[k])]), initial: { col: 0, dir: "desc" },
         rowAttrs: (i) => (d.daily[i].day === state.lookup ? { class: "hl" } : {}) })));
   if (state.lookup) requestAnimationFrame(() => card.querySelector("tr.hl")?.scrollIntoView({ block: "center" }));
@@ -963,7 +973,8 @@ function overview(c, d) {
   for (const k of KPIS) {
     let cur = d.totals[k.key], prev = d.previous[k.key];
     if (k.perDay) { cur = cur / d.days; prev = prev / d.days; }
-    const delta = deltaEl(cur, prev);
+    // Events are kept 180 days, so a range over 90 days has no full period before it.
+    const delta = d.days * 2 > 180 ? h("div", { class: "delta" }, "earlier events not kept") : deltaEl(cur, prev);
     if (k.badWhenUp && delta.classList.contains("up")) { delta.classList.replace("up", "down"); }
     else if (k.badWhenUp && delta.classList.contains("down")) { delta.classList.replace("down", "up"); }
     tabs.append(h("button", { class: "kpi" + (state.kpi === k.key ? " on" : ""), title: `${k.label}: ${KPI_HELP[k.key]}. Click to chart it.`, onclick: () => { state.kpi = k.key; render(); drawChartIn(); } },
@@ -976,25 +987,23 @@ function overview(c, d) {
   c.append(h("div", { style: "margin-top:18px" }, card));
   if (d.days > 1) c.append(h("div", { style: "margin-top:18px" }, byDayCard(d)));
 
-  const steps = d.setup_steps || [];
-  const first = steps[0]?.n || 0, setupDone = steps.find((x) => x.step === "setup done")?.n || 0, tasterDone = steps.find((x) => x.step === "taster finished")?.n || 0;
-  // (Steps are named in plain words on the Setup funnel page: stepName.)
+  // Separate event counts for the whole period, both setups (setup_steps is 1.9.3's setup only, so it isn't used here).
+  const first = d.totals.installs || 0;
   const welcome = d.welcome || {};
-  const funnel = h("div", { class: "card" }, h("h3", {}, "From install to first session"), h("p", { class: "sub" }, "Share of first opens that reach each point. The Setup funnel page has every screen."),
+  const funnel = h("div", { class: "card" }, h("h3", {}, "First opens to accounts"), h("p", { class: "sub" }, "Each count for this period, with its size next to first opens. They are separate counts, not one group of students followed through, so one can pass 100%. The Setup funnel page has every screen."),
     bars([
-      { name: "Opened the app", value: first },
+      { name: "Opened for the first time", value: first },
       { name: "Tapped Get started", value: welcome.get_started || 0 },
-      { name: "Finished setup", value: setupDone },
-      { name: "Finished first session", value: tasterDone },
-      { name: "Made an account", value: d.totals.accounts },
+      { name: "Finished setup or first visit", value: d.totals.setup_done || 0 },
+      { name: "Made an account", value: d.totals.accounts || 0 },
     ].map((r) => ({ ...r, share: true, note: first ? `${pct(r.value, first)}%` : "" }))));
   const devices = h("div", { class: "card" }, h("h3", {}, "Devices"), h("p", { class: "sub" }, "New installs by device type (first opens)."),
     bars((d.platforms || []).map((p) => ({ name: PLATFORM[p.platform] || p.platform, value: p.n }))),
     h("h3", { style: "margin-top:18px" }, "App versions"),
-    h("p", { class: "sub" }, "Study sessions started, by app version. An old version hanging on means students haven't updated."),
+    h("p", { class: "sub" }, "Study sessions started, by app version (the six with the most). An old version hanging on means students haven't updated."),
     table(["Version", "Sessions started"], (d.versions || []).slice(0, 6).map((v) => [v.app_version, fmt(v.n)]), [1]));
   const fbNew = state.feedback.filter((f) => f.status === "new");
-  const latest = h("div", { class: "card" }, h("h3", {}, "Latest feedback"), h("p", { class: "sub" }, `${fbNew.length} new`),
+  const latest = h("div", { class: "card" }, h("h3", {}, "Latest feedback"), h("p", { class: "sub" }, `${fmt(d.feedback?.new ?? fbNew.length)} new`),
     fbNew.length ? h("div", {}, fbNew.slice(0, 4).map((f) => h("div", { style: "padding:8px 0;border-bottom:1px solid var(--grid)" },
       h("div", { class: "note" }, `${FB_KIND[f.kind] || f.kind} · ${new Date(f.received_at).toLocaleDateString()}`),
       h("div", { style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, f.text || RR[f.reason] || FACE[f.face] || "(no text)"))),
@@ -1011,7 +1020,7 @@ function reportsNotice() {
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
   const age = Math.floor((Date.now() - new Date(r.oldest)) / 86400000);
   return h("div", { class: "notice" }, h("div", {}, h("b", {}, `${plural(r.open, "open player report")}. `),
-    `${plural(r.players, "player")} reported, ${r.new_day} new in the last day; the oldest is ${age === 0 ? "from today" : `${plural(age, "day")} old`}. `,
+    `${plural(r.players, "player")} reported, ${r.new_day} of the open ones made in the last 24 hours; the oldest is ${age === 0 ? "from today" : `${plural(age, "day")} old`}. `,
     "Read and close them in the SQL Editor (Tools/supabase/README.md, Reports and names). Apple asks for timely responses."));
 }
 
@@ -1019,26 +1028,28 @@ function setup(c, d) {
   const steps = d.setup_steps || [];
   let worst = null;
   steps.forEach((x) => { if (x.drop_off_pct != null && (worst == null || x.drop_off_pct > worst.drop_off_pct)) worst = x; });
-  c.append(h("div", { class: "card" }, h("h3", {}, "Setup, screen by screen"),
-    h("p", { class: "sub" }, `In order, from opening the app to finishing the first session: how often each screen was reached ${d.days === 1 ? "today" : `in the last ${Math.min(180, d.days)} days`}, and the drop from the screen before (red). ${worst ? `Biggest drop: ${stepName(worst.step)}, ${worst.drop_off_pct}% fewer than the screen before.` : ""} Going Back doesn't count a screen twice. The name screen counts Get started taps at most, since it also flashes while a returning student signs in. A student who closes the app mid-setup starts again and is counted again.`),
+  c.append(h("div", { class: "card" }, h("h3", {}, "1.9.3 setup, screen by screen"),
+    h("p", { class: "sub" }, `Phones on builds before 1.9.4 (1.9.4 replaced this setup with the first visit, below; its classic holdout group can't be told apart, so it isn't here). In order, from opening the app to finishing the first session: about how many students reached each screen ${d.days === 1 ? "today" : `in the last ${d.days} days`}, and the drop from the screen before (red). ${worst ? `Biggest drop: ${stepName(worst.step)}, ${worst.drop_off_pct}% fewer than the screen before.` : ""} Going Back doesn't count a screen twice. The name screen counts Get started taps at most, since it also flashes while a returning student signs in. A student who closes the app mid-setup starts again and is counted again, so these are estimates, and a count can rise from one screen to the next.`),
     bars(steps.map((x) => ({ name: stepName(x.step), value: x.n, worst: worst && x.pos === worst.pos, note: x.drop_off_pct != null && x.drop_off_pct > 0 ? `−${x.drop_off_pct}%` : "" })))));
   firstVisitCard(c, d);
   const w = d.welcome || {}, ss = d.save_sheet || { choices: {} }, ai = d.ai_consent || {};
   c.append(h("div", { class: "grid3" },
-    h("div", { class: "card" }, h("h3", {}, "Welcome screen"), h("p", { class: "sub" }, `The first screen. Shown ${fmt(w.shown)} times.`),
+    h("div", { class: "card" }, h("h3", {}, "Welcome screen"), h("p", { class: "sub" }, `The first screen. Shown ${fmt(w.shown)} times (one student can see it more than once).`),
       bars([{ name: "Get started", value: w.get_started || 0 }, { name: "I already have an account", value: w.sign_in || 0 }])),
-    h("div", { class: "card" }, h("h3", {}, "Save your progress sheet"), h("p", { class: "sub" }, `Offers an account after the first session. Shown ${fmt(ss.shown)} times.`),
+    h("div", { class: "card" }, h("h3", {}, "Save your progress sheet"), h("p", { class: "sub" }, `Offers an account: after the first session, on the home card and from the account screen. Shown ${fmt(ss.shown)} times.`),
       bars(Object.entries(ss.choices || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ name: CHOICE[k] || k, value: v })))),
-    h("div", { class: "card" }, h("h3", {}, "AI permission"), h("p", { class: "sub" }, "What students chose when first asked."),
+    h("div", { class: "card" }, h("h3", {}, "AI permission"), h("p", { class: "sub" }, "Every answer to the AI permission question in this period, first ask or not."),
       bars(Object.entries(ai).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ name: k === "not_now" ? "Not now" : CHOICE[k] || k, value: v }))))));
-  if ((d.tours_skipped || []).length) c.append(h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "Tours skipped"), h("p", { class: "sub" }, "Which stop the tour was on when it was skipped."),
+  if ((d.tours_skipped || []).length) c.append(h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "Tours skipped"), h("p", { class: "sub" }, "Which stop the tour was on when it was skipped, each time it was skipped."),
     table(["Tour", "Stop", "Times"], d.tours_skipped.map((t) => [t.tour, t.step, fmt(t.n)]), [2])));
 }
 
-const FV_STEP = { "get started": "Tapped Get started", problem: "Welcome to the problem", subjects: "Subjects and level", goal: "Goal",
-  teach: "Teach Pip", lesson: "Quick lesson", answer: "Written answer", feedback: "Marked answer", recap: "Recap",
-  "setup done": "Setup finished", "next step seen": "Saved step seen the next day", "next step done": "Saved step done" };
-/** The 1.9.4 first visit, stage by stage (usage_dashboard.sql first_visit_steps), with R6's Teach Pip read. */
+const FV_STEP = { "get started": "Tapped Get started", subjects: "Subjects and level", "warm-up": "Warm-up", "warm-up 1": "Warm-up answer 1",
+  "warm-up 2": "Warm-up answer 2", "warm-up 3": "Warm-up answer 3", counted: "Day counted", answer: "Exam question", feedback: "Marked answer",
+  teach: "Teach Pip", "day one": "Day 1", plan: "Plan for tomorrow", "setup done": "First visit finished",
+  "next step seen": "Saved step seen on a later day", "next step done": "Saved step done" };
+/** The 1.9.4 first visit as shipped (the quick visit), stage by stage (usage_dashboard.sql first_visit_steps): times
+ *  each stage was shown. No drop between stages: they aren't a funnel (3 Dec numbers audit). */
 function firstVisitCard(c, d) {
   const steps = d.first_visit_steps || [];
   if (!steps.some((x) => x.n > 0)) {
@@ -1046,18 +1057,9 @@ function firstVisitCard(c, d) {
       h("div", { class: "empty" }, d.first_visit_steps ? "Starts once students run 1.9.4." : "Run Tools/supabase/usage_dashboard.sql again to add this.")));
     return;
   }
-  const at = (k) => steps.find((x) => x.step === k)?.n || 0;
-  const teach = at("teach"), lesson = at("lesson");
-  const left = teach > 0 ? Math.max(0, pct(teach - lesson, teach)) : null;
-  let worst = null;
-  steps.forEach((x) => { if (x.pos > 0 && x.drop_off_pct != null && (worst == null || x.drop_off_pct > worst.drop_off_pct)) worst = x; });
-  c.append(h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "First visit (1.9.4), stage by stage"),
-    h("p", { class: "sub" }, `How often each stage was reached ${d.days === 1 ? "today" : `in the last ${d.days} days`}, from Get started to the saved step done on a later day, and the drop from the stage before (red). Phones in the holdout's classic group are left out; while the server's labs_first_visit switch is off, Get started also counts students sent to the 1.9.3 setup. A stage opened again after the app was closed counts again, so these are estimates, not headcounts.`),
-    left != null ? h("p", { class: "caption" }, h("b", {}, `${left}%`),
-      ` of students who reached Teach Pip didn't reach the lesson (${fmt(teach - lesson)} of ${fmt(teach)}). `,
-      left > 25 ? h("b", {}, "Over 25%: the plan moves Teach Pip after the answer (D26).") : "The plan keeps Teach Pip first while this stays at 25% or under (D26).") : null,
-    bars(steps.map((x) => ({ name: FV_STEP[x.step] || stepName(x.step), value: x.n, worst: worst && x.pos === worst.pos,
-      note: x.drop_off_pct != null && x.drop_off_pct > 0 ? `−${x.drop_off_pct}%` : "" })))));
+  c.append(h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "1.9.4 first visit, stage by stage"),
+    h("p", { class: "sub" }, `Times each stage was shown ${d.days === 1 ? "today" : `in the last ${d.days} days`}, on 1.9.4 and later, with the holdout's classic group left out. These are screen views, not students: a stage is logged again when a student goes Back or reopens the app, warm-up questions only appear for subjects that have them, and a saved step done on day one is never "seen on a later day". So a count can be higher than the one before it, and no drop is shown.`),
+    bars(steps.map((x) => ({ name: FV_STEP[x.step] || stepName(x.step), value: x.n })))));
 }
 
 /** Two shares and the gap between them with a 95% interval (normal approximation), in points. */
@@ -1080,17 +1082,20 @@ function holdoutCard(c, d) {
   const arms = ho.arms || [], nw = arms.find((x) => x.arm === "new") || {}, cl = arms.find((x) => x.arm === "classic") || {};
   const share = (v, base) => (base ? `${pct(v, base)}%` : "not yet");
   const of = (v, base) => (base ? `${fmt(v)} of ${fmt(base)}` : "–");
-  card.append(h("p", { class: "sub" }, `Since ${dayLabel(ho.started)}, every new install, by the group it was given at random. The main measure is studying on two or more days in the second week after installing (days 7 to 13), of installs old enough to have had all of it. Each count is anonymous; the group is the only thing added.`),
-    table(["Group", "Installs", "Finished setup", "Studied on day 1", "Studied 2+ days in week two", "Week two, of"],
+  card.append(h("p", { class: "sub" }, `Since ${dayLabel(ho.started)}, every new install, by the group it was given at random (Assigned counts the draws). The main measure is studying on two or more days in the second week after installing (days 7 to 13), of installs old enough to have had all of it. Each count is anonymous; the group is the only thing added.`),
+    table(["Group", "Assigned", "Finished setup", "Studied on day 1", "Studied 2+ days in week two", "Week two, of"],
       [nw, cl].map((x) => [x.arm === "classic" ? "Classic (1.9.3 setup)" : "New first visit", fmt(x.assigned), share(x.setup_done, x.assigned),
         share(x.studied_d1, x.base_d1), share(x.wk2, x.base_wk2), of(x.wk2, x.base_wk2)]), [1, 2, 3, 4, 5], { id: "holdout" }));
   const g = gapCI(nw.wk2 || 0, nw.base_wk2 || 0, cl.wk2 || 0, cl.base_wk2 || 0);
+  // The readout plan's operating floor (docs/plans/2026-11-23-194-readout.md, Decision rule), not a power calculation.
   const need = 600, have = cl.base_wk2 || 0;
   card.append(h("p", { class: "caption", style: "margin-top:12px" },
     g ? [h("b", {}, `${g.gap > 0 ? "+" : ""}${g.gap} points`), ` for the new first visit (95% interval ${g.lo} to ${g.hi}). `,
          g.lo > 0 ? "The new first visit is ahead." : g.hi < 0 ? "Classic is ahead." : "Not a clear difference yet."]
       : "No installs old enough for week two yet (15 days after the first one). ",
-    ` Classic installs old enough: ${fmt(have)} of about ${fmt(need)} needed to see a 3 point difference.`));
+    ` Classic installs old enough: ${fmt(have)} of the ${fmt(need)} the readout plan sets as the floor before deciding.`),
+    h("p", { class: "caption" }, h("b", {}, "Not measured the same way in both groups. "),
+      "The app counts a study day by each group's own streak rule: the new group's day also counts at three answers across any sessions, while the classic group keeps 1.9.3's rule. That alone tilts study-day measures toward the new group, so read the gap with that in mind."));
 }
 
 const READOUT_COMPARISONS = { d1: "Day 1 return", d7: "Day 7 return", d14: "Day 14 return", week2: "Studied 2+ days in week two" };
@@ -1180,10 +1185,10 @@ function holdoutReadoutCard(c, d) {
       : key !== "week2" && r.low_pp != null ? " The sample is too sparse for the pooled z test." : "";
     card.append(h("p", { class: "caption" }, h("b", {}, READOUT_COMPARISONS[key]), ` · ${interval}${test}${statement}`));
   }
-  card.append(h("p", { class: "caption" }, "Return means a foreground open on the specified phone calendar day. Study days and streaks use qualifying study. The app sends study days, and sends no streak length."));
+  card.append(h("p", { class: "caption" }, "Return means a foreground open on the specified phone calendar day. Study days use each group's own streak rule (the new group's day also counts at three answers; classic keeps 1.9.3's rule), so study-day rows favour the new group. The app sends study days, and sends no streak length."));
 
   card.append(table(["First visit", ...groups], [
-    countRow("First opens (assignment proxy)", "assigned"),
+    countRow("Assigned to the group", "assigned"),
     countRow("Tagged first opens (coverage)", "tagged_first_opens"),
     countRow("Eligible for install-day rows", "install_day_n"),
     eventsRow("Setup finished", "setup_done"),
@@ -1209,30 +1214,34 @@ function retention(c, d) {
   if (!r) {
     c.append(h("div", { class: "notice" }, h("div", {}, h("b", {}, "Account returns didn't load. "),
       whyFailed(state.realError, "usage_real_activity.sql"))));
+  } else if (r.counts !== "studied_or_ai") {
+    c.append(h("div", { class: "notice" }, h("div", {}, h("b", {}, "Account returns need the new usage_real_activity.sql. "),
+      "Run Tools/supabase/usage_study_days.sql, then usage_real_activity.sql, in the SQL Editor.")));
   } else {
-    const rows = r.acc_ret?.rows || [], fixed = r.acc_ret?.fixed || [];
-    const fx = (n) => fixed.find((x) => x.n === n);
-    const share = (x) => (x && x.eligible ? `${pct(x.back, x.eligible)}%` : "–");
+    // Exact day N (usage_real_activity acc_ret): studied or used AI on the UTC day N days after the sign-up day.
+    const rows = r.acc_ret?.rows || [], from = r.ret_from;
+    const share = (x) => (x && x.eligible ? `${pct(x.back, x.eligible)}%` : "not yet");
     const of = (x) => (x && x.eligible ? `${fmt(x.back)} of ${fmt(x.eligible)}` : "–");
-    c.append(h("div", { class: "card" }, h("h3", {}, "Accounts: still active after signing up"),
-      h("p", { class: "sub" }, "Of accounts old enough, the share whose last activity (sign-in, backup after studying, or AI use) came N days or more after signing up. Same group follows the accounts at least 15 days old through every row; All old enough uses every account old enough for each row. Accounts only, so higher than over all installs. Apple counts people active on exactly day N, so its figures are lower."),
-      table(["Still active", "Same group", "Same group, accounts", "All old enough", "All old enough, accounts"],
-        rows.map((x) => [`Day ${x.n} or later`, share(fx(x.n)), of(fx(x.n)), share(x), of(x)]), [1, 2, 3, 4], { id: "acc-ret", keys: rows.map((x) => [x.n, null, null, null, null]) }),
-      r.acc_ret?.one_day_base ? h("p", { class: "caption", style: "margin-top:12px" },
-        h("b", {}, `${pct(r.acc_ret.one_day_only, r.acc_ret.one_day_base)}%`),
-        ` of accounts at least 8 days old were never active after their first 24 hours (${fmt(r.acc_ret.one_day_only)} of ${fmt(r.acc_ret.one_day_base)}).`) : null));
+    c.append(h("div", { class: "card" }, h("h3", {}, "Accounts: back on day N after signing up"),
+      h("p", { class: "sub" }, `Of accounts made in the last 12 weeks (since ${dayLabel(from)}) whose day N is over, the share that started a study session or used AI exactly N days after the day they signed up. Apple counts any open, so its figures can be higher. Days are UTC days, not the student's own, so day 1 can start a few hours after signing up. The team is left out. Accounts only, so likely higher than over every install. Each row counts the accounts old enough for it, so later rows hold fewer, older accounts.`),
+      table(["Day", "Studied that day", "Accounts"], rows.map((x) => [`Day ${x.n}`, share(x), of(x)]), [1, 2],
+        { id: "acc-ret", keys: rows.map((x) => [x.n, x.eligible ? x.back / x.eligible : null, x.eligible]) }),
+      r.acc_ret?.week1_base ? h("p", { class: "caption", style: "margin-top:12px" },
+        h("b", {}, `${pct(r.acc_ret.week1_none, r.acc_ret.week1_base)}%`),
+        ` of accounts at least 8 days old didn't study or use AI on any of days 1 to 7 after signing up (${fmt(r.acc_ret.week1_none)} of ${fmt(r.acc_ret.week1_base)}).`) : null));
     const weeks = (r.acc_weeks || []).slice().reverse();
     c.append(h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "Accounts by sign-up week"),
-      h("p", { class: "sub" }, "Same measure, by the week the account was made (Monday start, UTC). A cell counts only accounts old enough for it."),
-      table(["Sign-up week", "Accounts", "Day 1+", "Day 7+", "Day 14+", "Day 30+"],
+      h("p", { class: "sub" }, "The same, by the week the account was made (Monday start, UTC). A cell counts only accounts whose day N is over; hover it for the counts."),
+      table(["Sign-up week", "Accounts", "Day 1", "Day 7", "Day 14", "Day 30"],
         weeks.map((w) => [dayLabel(w.week), fmt(w.accounts), cellOf(w.d1, w.base_d1), cellOf(w.d7, w.base_d7), cellOf(w.d14, w.base_d14), cellOf(w.d30, w.base_d30)]), [1, 2, 3, 4, 5])));
   }
   // Every student, by install week, from 1.9.4 only (usage_dashboard.sql): earlier builds counted background wakes as opens.
   const ret = (d.retention || []).filter((x) => x.installs > 0);
   const today = new Date(d.to + "T00:00:00Z");
-  const ready = (week, n) => (today - new Date(week + "T00:00:00Z")) / 86400000 >= n + 6;
+  // Ready once day N is over for the week's last install day (week + 6 + n < today).
+  const ready = (week, n) => (today - new Date(week + "T00:00:00Z")) / 86400000 >= n + 7;
   c.append(h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "Every student, from 1.9.4"),
-    h("p", { class: "sub" }, "Of phones first opened in each week on 1.9.4 or later, the share that opened the app again exactly 1, 7 and 30 days later, as Apple counts it. Builds before 1.9.4 counted background wakes as opens, so they are left out."),
+    h("p", { class: "sub" }, "Of phones first opened in each week on 1.9.4 or later, the share that opened the app again exactly 1, 7 and 30 days later, as Apple counts it. Day N is the phone's own count of days since installing; the install week comes from the UTC day. Builds before 1.9.4 counted background wakes as opens, so they are left out, and the first week after 1.9.4's first install on each device type is left out as a partial week."),
     ret.length ? table(["Install week", "Installs", "Day 1", "Day 7", "Day 30"], ret.slice().reverse().map((x) => [dayLabel(x.week), fmt(x.installs),
       ready(x.week, 1) ? cellOf(x.d1, x.installs) : pending(), ready(x.week, 7) ? cellOf(x.d7, x.installs) : pending(), ready(x.week, 30) ? cellOf(x.d30, x.installs) : pending()]), [1, 2, 3, 4])
       : h("div", { class: "empty" }, "Starts once students run 1.9.4.")));
@@ -1240,7 +1249,7 @@ function retention(c, d) {
     const ser = [{ name: "Study sessions started", color: "--s1", values: r.daily.map((x) => x.sessions_started) },
                  { name: "People who used AI", color: "--s2", values: r.daily.map((x) => x.ai_accounts + x.ai_guests) }];
     c.append(h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "Each day"),
-      h("p", { class: "sub" }, "Study sessions started (every student; one student can start several) and accounts and guests who used AI (exact people)."),
+      h("p", { class: "sub" }, "Study sessions started (events from App Store and TestFlight builds, whatever Show test builds says; one student can start several) and accounts and guests who used AI (people, the team left out)."),
       legend(ser), lineChart(r.daily.map((x) => x.day), ser, { height: 220, area: false })));
   }
 }
@@ -1252,12 +1261,12 @@ function sessions(c, d) {
   const a = d.answers || {}, total = (a.right || 0) + (a.partly || 0) + (a.wrong || 0);
   const seg = (v, color, label) => v ? h("div", { style: `flex:${v};background:var(${color})`, title: `${label}: ${fmt(v)} (${pct(v, total)}%)` }) : null;
   c.append(h("div", { class: "grid2" },
-    h("div", { class: "card" }, h("h3", {}, "By kind of session"), h("p", { class: "sub" }, "Finished % is the share of started sessions that reached the end."),
+    h("div", { class: "card" }, h("h3", {}, "By kind of session"), h("p", { class: "sub" }, "Finished % is sessions finished this period ÷ sessions started this period. A session started before the period can finish in it, and one closed without ending sends no end, so Finished and Ended early don't add up to Started."),
       table(["Kind", "Started", "Finished", "Ended early", "Finished %"], (d.session_kinds || []).map((k) => [KIND[k.kind] || k.kind, fmt(k.started), fmt(k.finished), fmt(k.ended_early), k.started ? `${pct(k.finished, k.started)}%` : "–"]), [1, 2, 3, 4])),
     h("div", { class: "card" }, h("h3", {}, "Why sessions ended early"), h("p", { class: "sub" }, "The optional reason on the End session card."),
       bars((d.end_reasons || []).map((r) => ({ name: REASON[r.reason] || r.reason, value: r.n }))))));
   c.append(h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "Answers in a student's first week"),
-    h("p", { class: "sub" }, `${fmt(total)} answers. ${fmt(a.by_ai)} marked by AI, ${fmt(a.gave_up)} "I don't know", ${fmt(a.overrode)} marks changed by the student, ${fmt(a.skipped)} questions skipped.`),
+    h("p", { class: "sub" }, `${fmt(total)} answers from students in their first 8 days (days 0 to 7 on the phone). ${fmt(a.by_ai)} marked by AI, ${fmt(a.gave_up)} "I don't know", ${fmt(a.overrode)} marks changed by the student. Separately, ${fmt(a.skipped)} questions were skipped by students at any stage (skips aren't limited to the first week).`),
     total ? h("div", {}, h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:var(--s3);height:8px" }), `Right ${pct(a.right, total)}%`), h("span", {}, h("i", { style: "background:var(--s1);height:8px" }), `Partly ${pct(a.partly, total)}%`), h("span", {}, h("i", { style: "background:var(--s2);height:8px" }), `Wrong ${pct(a.wrong, total)}%`)),
       h("div", { class: "stack" }, seg(a.right, "--s3", "Right"), seg(a.partly, "--s1", "Partly"), seg(a.wrong, "--s2", "Wrong"))) : h("div", { class: "empty" }, "Nothing in this period yet.")));
 }
@@ -1273,37 +1282,43 @@ function problems(c, d) {
       h("span", { title: p.code || "" }, codeText(p.code)), PLACE[p.place] || p.place || "–", fmt(p.n)]), [3])));
 }
 
-/** Crashes and hangs iOS reported (MetricKit, the `app_diagnostic` event): totals, per 100 active days, by version. */
+/** Crashes and hangs iOS reported (MetricKit, the `app_diagnostic` event, from 1.9.3): totals, per 100 sessions on the
+ *  devices and builds that report them (usage_diagnostics.sql `sessions`), by version. */
 function crashCard(g) {
   const card = (...kids) => h("div", { class: "card" }, h("h3", {}, "Crashes and hangs"), ...kids);
   if (!g || g.error) return card(h("p", { class: "sub" }, whyFailed(g?.error, "usage_diagnostics.sql")));
   const t = g.totals || {}, p = g.previous || {};
   const per = (n, a) => (a > 0 ? Math.round((n / a) * 1000) / 10 : null);
-  const tile = (label, n, prev, active) => {
+  const tile = (label, n, prev, sessions) => {
     const diff = n - prev;
     return h("div", { class: "hm" }, h("div", { class: "label" }, label), h("div", { class: "value" }, fmt(n)),
-      h("div", { class: "basis" }, active ? `${fmt1(per(n, active))} per 100 sessions started` : "No sessions yet"),
+      h("div", { class: "basis" }, sessions == null ? "Run usage_diagnostics.sql again for the rate" : sessions ? `${fmt1(per(n, sessions))} per 100 sessions on iPhone, iPad and Mac, 1.9.3 and later (${fmt(sessions)})` : "No sessions yet"),
       h("div", { class: "delta " + (diff === 0 ? "" : diff < 0 ? "up" : "down") }, diff === 0 ? "no change" : `${diff > 0 ? "↑" : "↓"} ${fmt(Math.abs(diff))} vs previous`));
   };
   const days = (g.daily || []).map((r) => r.day);
-  return card(h("p", { class: "sub" }, "Reported by iOS on the next launch after a crash or a freeze of a few seconds. Counts only, from students with usage counts on."),
-    // Per session, not per "active day": up to 1.9.3 background wakes counted as active days (17 Nov audit).
-    h("div", { class: "health" }, tile("Crashes", t.crashes || 0, p.crashes || 0, state.data?.totals?.sessions_started), tile("Hangs", t.hangs || 0, p.hangs || 0, state.data?.totals?.sessions_started)),
+  return card(h("p", { class: "sub" }, "Reported by iOS (from 1.9.3) on the next launch after a crash or a freeze of a few seconds, counted on the day it's reported. Counts only, from students with usage counts on. The rate divides by sessions on the same devices and builds; Android reports none."),
+    // Per session on iOS and Mac 1.9.3+ only (3 Dec audit): all sessions, Android and older builds included, made the rate look 2.5 times lower.
+    h("div", { class: "health" }, tile("Crashes", t.crashes || 0, p.crashes || 0, t.sessions), tile("Hangs", t.hangs || 0, p.hangs || 0, t.sessions)),
     (t.crashes || t.hangs) ? lineChart(days, [{ name: "Crashes", color: "--s2", values: g.daily.map((r) => r.crashes) }, { name: "Hangs", color: "--s1", values: g.daily.map((r) => r.hangs) }], { height: 160, area: false }) : null,
-    (g.versions || []).length ? table(["Version", "Crashes", "Hangs", "From an earlier build"],
-      g.versions.map((v) => [v.app_version, fmt(v.crashes), fmt(v.hangs), fmt(v.earlier)]), [1, 2, 3])
+    (g.versions || []).length ? h("div", {}, table(["Reported by version", "Crashes", "Hangs", "From an earlier build", "Sessions", "Crashes per 100 sessions"],
+      g.versions.map((v) => [v.app_version, fmt(v.crashes), fmt(v.hangs), fmt(v.earlier), fmt(v.sessions), v.sessions ? fmt1(per(v.crashes, v.sessions)) : "–"]), [1, 2, 3, 4, 5]),
+      h("p", { class: "caption" }, "A report is listed under the version running when iOS delivered it. From an earlier build counts the ones that happened in an older build; they are inside that row's crashes and hangs."))
       : h("div", { class: "empty" }, "No crashes or hangs reported in this period."));
 }
 
 function feedback(c, d) {
   const faces = d.feedback?.faces || {};
+  // Counts over every note (usage_dashboard feedback); the list below holds the newest 200 (feedback_list).
   const counts = { new: 0, seen: 0, done: 0 };
-  state.feedback.forEach((f) => counts[f.status]++);
+  if (d.feedback?.new != null) { counts.new = d.feedback.new; counts.seen = d.feedback.seen; counts.done = d.feedback.done; }
+  else state.feedback.forEach((f) => counts[f.status]++);
+  const all = counts.new + counts.seen + counts.done;
   const filters = h("div", { class: "fb-filters" },
     ["new", "seen", "done", "all"].map((k) => h("button", { class: "btn small" + (state.fbFilter === k ? " primary" : ""), onclick: () => { state.fbFilter = k; render(); } },
-      k === "all" ? `All (${state.feedback.length})` : `${k[0].toUpperCase() + k.slice(1)} (${counts[k]})`)),
-    h("span", { class: "note", style: "margin-left:auto" }, `How was that? ${FACE.good} ${faces.good || 0} · ${FACE.okay} ${faces.okay || 0} · ${FACE.bad} ${faces.bad || 0} (this period)`));
+      k === "all" ? `All (${fmt(all)})` : `${k[0].toUpperCase() + k.slice(1)} (${fmt(counts[k])})`)),
+    h("span", { class: "note", style: "margin-left:auto" }, `How was that? ${FACE.good} ${faces.good || 0} · ${FACE.okay} ${faces.okay || 0} · ${FACE.bad} ${faces.bad || 0} (${d.days === 1 ? "today" : `last ${d.days} days`})`));
   c.append(filters);
+  if (state.feedback.length >= 200 && all > state.feedback.length) c.append(h("p", { class: "caption" }, `Showing the newest ${fmt(state.feedback.length)} of ${fmt(all)} notes.`));
   const list = state.feedback.filter((f) => state.fbFilter === "all" || f.status === state.fbFilter);
   if (!list.length) { c.append(h("div", { class: "card empty" }, "Nothing here.")); return; }
   for (const f of list) {
@@ -1355,24 +1370,26 @@ function accounts(c) {
         : !state.accountsError ? "Run Tools/supabase/usage_accounts.sql in the SQL Editor." : whyFailed(state.accountsError, "usage_accounts.sql"))));
     return;
   }
-  const m = (label, value, basis) => h("div", { class: "hm" }, h("div", { class: "label" }, label), h("div", { class: "value" }, fmt(value || 0)), h("div", { class: "basis" }, basis));
+  // A count the server didn't send (older SQL) shows "–", not 0.
+  const m = (label, value, basis) => h("div", { class: "hm" }, h("div", { class: "label" }, label), h("div", { class: "value" }, value == null ? "–" : fmt(value)), h("div", { class: "basis" }, basis));
   const bp = Object.entries(a.by_provider || {}).sort((x, y) => y[1] - x[1]).map(([k, n]) => `${PROVIDER[k] || k} ${fmt(n)}`).join(" · ");
+  const students = (a.total || 0) - (a.team || 0), old = a.active_yesterday == null;
   c.append(h("div", { class: "card" }, h("h3", {}, "Online accounts"),
-    h("p", { class: "sub" }, "Guests (counted below) and accounts kept only on a phone aren't listed. Active means signed in, backed up after studying, or used AI."),
+    h("p", { class: "sub" }, "Guests (counted below) and accounts kept only on a phone aren't listed. Studied means the account started a study session or used AI that UTC day, as on the Overview; opening the app or signing in alone doesn't count. Studied and new counts leave out the team."),
     h("div", { class: "health four" },
-      m("Accounts", a.total, bp || "None yet"),
-      m("Active today", a.active_1, "In the last 24 hours"),
-      m("Active this week", a.active_7, a.total ? `${Math.round((a.active_7 / a.total) * 100)}% of accounts` : "In the last 7 days"),
-      m("New this week", a.last_7, `${fmt(a.last_28 || 0)} in the last 28 days`))));
+      m("Accounts", a.total, `${bp || "None yet"}${a.team ? ` · ${fmt(a.team)} team` : ""}`),
+      m("Studied or used AI yesterday", a.active_yesterday, old ? "Run usage_accounts.sql again" : `${dayLabel(a.yesterday, true)} (UTC)`),
+      m("Studied or used AI, last 7 days", old ? null : a.active_7, old ? "Run usage_accounts.sql again" : `${students ? Math.round((a.active_7 / students) * 100) : 0}% of accounts, 7 days to yesterday`),
+      m("New, last 7 days", old ? null : a.last_7, old ? "Run usage_accounts.sql again" : `${fmt(a.last_28 || 0)} in the last 28 days, by when the account was made`))));
   // Guests: a student without an account gets an anonymous online sign-in the first time they use AI.
   const g = a.guests;
   if (g) c.append(h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "Guests"),
     h("p", { class: "sub" }, "Students studying without an account. One appears online the first time they use AI, with no name or email, so they're counted here and not listed."),
     h("div", { class: "health four" },
       m("Guests", g.total, "Online, all time"),
-      m("New this week", g.last_7, `${fmt(g.last_28 || 0)} in the last 28 days`),
-      m("Used AI this week", g.ai_users_7, g.total ? `${Math.round((g.ai_users_7 / g.total) * 100)}% of guests` : "In the last 7 days"),
-      m("AI uses this week", g.ai_7, "By guests, last 7 days"))));
+      m("New, last 7 days", g.last_7, `${fmt(g.last_28 || 0)} in the last 28 days`),
+      m("Used AI, last 7 days", g.ai_users_7, g.total ? `${Math.round((g.ai_users_7 / g.total) * 100)}% of all guests, 7 UTC days to today` : "7 UTC days to today"),
+      m("AI uses, last 7 days", g.ai_7, "Counted against guests' daily AI allowance"))));
 
   const t = (x) => (x ? new Date(x).getTime() : null);
   const rows = a.accounts || [];
@@ -1385,14 +1402,15 @@ function accounts(c) {
     return h("span", { title: `${fmt(r.minutes_week || 0)} min and ${fmt(r.sessions_week || 0)} sessions in 7 days. ${asOf(r)}.` },
       `${fmt(Math.round((r.minutes_week || 0) / 7))} min a day · ${fmt(r.sessions_week || 0)} sessions`);
   };
-  // AI use is kept by day only: when it's the latest thing, show the day without a time.
+  // The last UTC day the account studied or used AI (account_study_days, as Active above); the hover gives the last
+  // sign-in, backup or friend summary time.
+  const todayUTC = new Date().toISOString().slice(0, 10);
+  const seenAt = (r) => (r.last_seen ? `Last sign-in, backup or friend summary: ${new Date(r.last_seen).toLocaleString()}` : "");
   const lastActive = (r) => {
-    const seen = r.last_seen ? new Date(r.last_seen) : null, aiDay = r.ai_last_day ? new Date(r.ai_last_day + "T00:00:00Z") : null;
-    if (aiDay && (!seen || r.ai_last_day > r.last_seen.slice(0, 10)))
-      return h("div", { title: "Used AI that day; AI use is kept by day, not time." }, ago(aiDay.toISOString()),
-        h("div", { class: "note" }, aiDay.toLocaleDateString([], { day: "numeric", month: "short", timeZone: "UTC" }) + " · AI use"));
-    if (!seen) return "never";
-    return h("div", { title: seen.toLocaleString() }, ago(r.last_seen), h("div", { class: "note" }, exact(r.last_seen)));
+    if (!r.last_active_day) return h("span", { class: "note", title: seenAt(r) }, r.last_seen ? "none counted" : "never");
+    const days = Math.round((Date.parse(todayUTC) - Date.parse(r.last_active_day)) / 86400000);
+    return h("div", { title: seenAt(r) }, days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`,
+      h("div", { class: "note" }, `${dayLabel(r.last_active_day)} (UTC)`));
   };
   // Today's study time: from builds after 1.9, as of the last backup, and only while that day is still today.
   const isToday = (r) => r.today_start != null && Date.now() - Number(r.today_start) * 1000 < 86400000;
@@ -1405,10 +1423,11 @@ function accounts(c) {
   const todayKey = (r) => (r.minutes_today == null ? null : isToday(r) ? r.minutes_today : 0);
   const useKey = (r) => (r.minutes_week == null && r.sessions_week == null ? null : stale(r) ? 0 : r.minutes_week || 0);
   const sortKeys = rows.map((r) => [(r.name || "").toLowerCase() || null, (r.email || "").toLowerCase() || null, PROVIDER[r.provider] || r.provider || null,
-    t(r.joined), t(r.last_sign_in), t(r.last_active), todayKey(r), useKey(r), r.streak ?? null, r.ai_week || 0]);
-  const tbl = table(["Student", "Email", "Signed up with", "Joined", "Last signed in", "Last active", "Today", "Use, last 7 days", "Streak", "AI uses, 7 days"],
+    t(r.joined), t(r.last_sign_in), t(r.last_active_day), todayKey(r), useKey(r), r.streak ?? null, r.ai_week || 0]);
+  const tbl = table(["Student", "Email", "Signed up with", "Joined", "Last signed in", "Last studied", "Today", "Use, last 7 days", "Streak", "AI uses, 7 days"],
     rows.map((r) => [
-      h("div", {}, r.name || h("span", { class: "note" }, "No name"), r.username ? h("div", { class: "note" }, "@" + r.username) : null),
+      h("div", {}, r.name || h("span", { class: "note" }, "No name"), r.team ? h("span", { class: "tag", style: "margin-left:6px" }, "team") : null,
+        r.username ? h("div", { class: "note" }, "@" + r.username) : null),
       h("span", {}, r.email && PLAIN_EMAIL.test(r.email) ? h("a", { href: `mailto:${r.email}` }, r.email) : (r.email || "–"),
         r.confirmed ? null : h("span", { class: "tag", style: "margin-left:6px", title: "Hasn't confirmed their email yet" }, "unconfirmed")),
       PROVIDER[r.provider] || r.provider || "–",
@@ -1430,7 +1449,7 @@ function accounts(c) {
   const search = h("input", { class: "search", type: "search", placeholder: "Search name, username or email", "aria-label": "Search accounts", value: state.accQuery || "",
     oninput: (e) => { state.accQuery = e.target.value; filter(e.target.value); } });
   c.append(h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "Everyone"),
-    h("p", { class: "sub" }, "Click a column's name to sort by it, and again to reverse. Use comes from the study summary each account backs up after studying, the one friends see. Hover a value for when it was last updated."),
+    h("p", { class: "sub" }, "Click a column's name to sort by it, and again to reverse. Joined is when the account was made (for a guest who saved progress, when they saved it). Use comes from the study summary each account backs up after studying, the one friends see. Hover a value for when it was last updated."),
     h("div", { class: "tools" }, search, count),
     h("div", { class: "scroll-x" }, tbl)));
   filter(state.accQuery || "");
@@ -1489,9 +1508,11 @@ function demoAccounts() {
       minutes_week: hide ? null : 20 + ((i * 37) % 140), sessions_week: hide ? null : 2 + (i % 9), streak: hide ? null : (i * 3) % 15,
       week_points: 120 + i * 40, answered: 80 + i * 55, ai_week: (i * 7) % 23,
       last_seen: new Date(synced * 1000).toISOString(), ai_last_day: i === 2 ? new Date(now).toISOString().slice(0, 10) : null,
-      minutes_today: hide || i === 9 ? null : (i * 13) % 45, sessions_today: (i % 3), today_start: i % 5 === 0 ? new Date().setHours(0, 0, 0, 0) / 1000 : (now - 3 * day) / 1000 };
+      minutes_today: hide || i === 9 ? null : (i * 13) % 45, sessions_today: (i % 3), today_start: i % 5 === 0 ? new Date().setHours(0, 0, 0, 0) / 1000 : (now - 3 * day) / 1000,
+      last_active_day: i === 7 ? null : new Date(now - (i % 6) * day).toISOString().slice(0, 10), team: i === 0 };
   });
-  return { total: list.length, last_7: 3, last_28: 9, active_1: 4, active_7: 9, by_provider: { apple: 4, google: 4, email: 4 }, accounts: list,
+  return { total: list.length, team: 1, last_7: 3, last_28: 9, yesterday: new Date(now - day).toISOString().slice(0, 10), active_yesterday: 4, active_7: 9,
+    by_provider: { apple: 4, google: 4, email: 4 }, accounts: list,
     guests: { total: 11, last_7: 1, last_28: 7, ai_users_7: 3, ai_7: 14 } };
 }
 
@@ -1514,10 +1535,10 @@ function demoData(days) {
   const inst = totals.installs, names = ["installed", "name", "showcase 1", "showcase 2", "showcase 3", "showcase 4", "subjects", "topics", "minutes", "plan", "setup done", "taster started", "taster finished"];
   const keepR = [1, 0.88, 0.84, 0.8, 0.78, 0.76, 0.7, 0.6, 0.57, 0.55, 0.53, 0.5, 0.36];
   const setup_steps = names.map((step, pos) => ({ pos, step, n: Math.round(inst * keepR[pos]), drop_off_pct: pos ? Math.round((1 - keepR[pos] / keepR[pos - 1]) * 1000) / 10 : null }));
-  const fvNames = ["get started", "problem", "subjects", "goal", "teach", "lesson", "answer", "feedback", "recap", "setup done", "next step seen", "next step done"];
-  const fvKeep = [1, 0.97, 0.9, 0.86, 0.8, 0.66, 0.62, 0.58, 0.56, 0.55, 0.3, 0.2];
+  const fvNames = ["get started", "subjects", "warm-up", "warm-up 1", "warm-up 2", "warm-up 3", "counted", "answer", "feedback", "teach", "day one", "plan", "setup done", "next step seen", "next step done"];
+  const fvKeep = [1, 1.3, 1.1, 0.95, 0.93, 0.88, 0.88, 0.97, 0.58, 0.8, 0.78, 0.76, 0.76, 0.35, 0.38];
   const fvBase = Math.round(inst * 0.7);
-  const first_visit_steps = fvNames.map((step, pos) => ({ pos, step, n: Math.round(fvBase * fvKeep[pos]), drop_off_pct: pos ? Math.round((1 - fvKeep[pos] / fvKeep[pos - 1]) * 1000) / 10 : null }));
+  const first_visit_steps = fvNames.map((step, pos) => ({ pos, step, n: Math.round(fvBase * fvKeep[pos]) }));
   const armRow = (arm, n, w2) => ({ arm, assigned: n, setup_done: Math.round(n * 0.62), base_d1: Math.round(n * 0.95), studied_d1: Math.round(n * 0.95 * 0.28),
     base_wk2: Math.round(n * 0.7), wk2: Math.round(n * 0.7 * w2) });
   const holdout = { started: iso(new Date(to - 40 * 86400000)), arms: [armRow("new", 2400, 0.17), armRow("classic", 600, 0.13)] };
@@ -1579,21 +1600,22 @@ function demoReal(days) {
   const daily = [];
   for (let i = days - 1; i >= 0; i--) {
     const dt = new Date(to - i * 86400000), s = Math.round(380 + r() * 260);
-    daily.push({ day: dt.toISOString().slice(0, 10), sessions_started: s, sessions_finished: Math.round(s * (0.3 + r() * 0.1)), ai_accounts: Math.round(60 + r() * 50), ai_guests: Math.round(8 + r() * 20), active_accounts: i <= 2 ? Math.round(150 + r() * 40) : null, active_guests: i <= 2 ? Math.round(10 + r() * 15) : null });
+    daily.push({ day: dt.toISOString().slice(0, 10), sessions_started: s, sessions_finished: Math.round(s * (0.3 + r() * 0.1)), ai_accounts: Math.round(60 + r() * 50), ai_guests: Math.round(8 + r() * 20), active_accounts: Math.round(90 + r() * 40), active_guests: Math.round(10 + r() * 15) });
   }
-  const rows = [[1, 1100, 600], [2, 1080, 500], [3, 1050, 430], [7, 840, 230], [14, 320, 50], [30, 20, 4]].map(([n, eligible, back]) => ({ n, eligible, back }));
-  const fixed = [[1, 190], [2, 165], [3, 145], [7, 100], [14, 50]].map(([n, back]) => ({ n, eligible: 320, back }));
-  const weeks = [0, 1, 2, 3, 4].map((k) => { const w = new Date(to - (4 - k) * 7 * 86400000); const mon = new Date(w - ((w.getUTCDay() + 6) % 7) * 86400000); const n = [8, 220, 600, 330, 40][k]; const old = (m) => (4 - k) * 7 >= m + 1;
-    return { week: mon.toISOString().slice(0, 10), accounts: n, base_d1: old(1) ? n : 0, d1: Math.round(n * 0.55), base_d7: old(7) ? n : 0, d7: Math.round(n * 0.28), base_d14: old(14) ? n : 0, d14: Math.round(n * 0.15), base_d30: old(30) ? n : 0, d30: Math.round(n * 0.1) }; });
-  return { generated_at: new Date().toISOString(), people: [{ window: "24h", accounts: 160, guests: 25 }, { window: "7d", accounts: 580, guests: 130 }, { window: "28d", accounts: 1150, guests: 520 }],
-    totals: { accounts: 1200, guests: 540, new_accounts: 260 }, daily, tracked_from: daily[Math.max(0, daily.length - 3)].day, acc_ret: { rows, fixed, one_day_only: 360, one_day_base: 840 }, acc_weeks: weeks };
+  const rows = [[1, 1100, 520], [2, 1080, 400], [3, 1050, 330], [7, 840, 190], [14, 320, 40], [30, 0, 0]].map(([n, eligible, back]) => ({ n, eligible, back }));
+  const weeks = [0, 1, 2, 3].map((k) => { const w = new Date(to - (3 - k) * 7 * 86400000); const mon = new Date(w - ((w.getUTCDay() + 6) % 7) * 86400000); const n = [220, 600, 330, 40][k]; const old = (m) => (3 - k) * 7 >= m + 1;
+    return { week: mon.toISOString().slice(0, 10), accounts: n, base_d1: old(1) ? n : 0, d1: Math.round(n * 0.48), base_d7: old(7) ? n : 0, d7: Math.round(n * 0.23), base_d14: old(14) ? n : 0, d14: Math.round(n * 0.15), base_d30: old(30) ? n : 0, d30: Math.round(n * 0.1) }; });
+  const y = new Date(to - 86400000).toISOString().slice(0, 10);
+  return { generated_at: new Date().toISOString(), yesterday: y, ret_from: weeks[0].week, counts: "studied_or_ai", team_left_out: 3,
+    people: { yesterday: { accounts: 100, guests: 25 }, d7: { accounts: 580, guests: 130 }, d28: { accounts: 1150, guests: 520 } },
+    totals: { accounts: 1200, guests: 540 }, daily, acc_ret: { rows, week1_none: 360, week1_base: 840 }, acc_weeks: weeks };
 }
 function demoDiag(days) {
   const r = rng(days * 5 + 1), to = new Date(); to.setUTCHours(0, 0, 0, 0);
   const daily = []; for (let i = days - 1; i >= 0; i--) daily.push({ day: new Date(to - i * 86400000).toISOString().slice(0, 10), crashes: r() < 0.3 ? 1 + Math.round(r() * 2) : 0, hangs: r() < 0.4 ? 1 : 0 });
   const crashes = daily.reduce((a, x) => a + x.crashes, 0), hangs = daily.reduce((a, x) => a + x.hangs, 0);
-  return { days, totals: { crashes, hangs, active: days * 60 }, previous: { crashes: crashes + 3, hangs: Math.max(0, hangs - 1), active: days * 55 }, daily,
-    versions: [{ app_version: "1.9.3", crashes: Math.round(crashes * 0.7), hangs, earlier: 1, active: days * 45 }, { app_version: "1.9.2", crashes: crashes - Math.round(crashes * 0.7), hangs: 0, earlier: 0, active: days * 15 }] };
+  return { days, totals: { crashes, hangs, active: days * 60, sessions: days * 170 }, previous: { crashes: crashes + 3, hangs: Math.max(0, hangs - 1), active: days * 55, sessions: days * 160 }, daily,
+    versions: [{ app_version: "1.9.4", crashes: Math.round(crashes * 0.3), hangs, earlier: 1, active: days * 15, sessions: days * 40 }, { app_version: "1.9.3", crashes: crashes - Math.round(crashes * 0.3), hangs: 0, earlier: 0, active: days * 45, sessions: days * 130 }] };
 }
 function demoFeedback() {
   const now = Date.now(), ago = (h) => new Date(now - h * 3600000).toISOString();
